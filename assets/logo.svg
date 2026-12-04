@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="52%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#EC4899"/>
+    </linearGradient>
+    <linearGradient id="sparkGrad" x1="34" y1="28" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0E7FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="100" height="100" rx="26" fill="url(#bgGrad)"/>
+  <rect x="15.5" y="15.5" width="97" height="97" rx="24.5" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="3"/>
+  <path d="M62 29C63.8 45.2 70.8 52.2 87 54C70.8 55.8 63.8 62.8 62 79C60.2 62.8 53.2 55.8 37 54C53.2 52.2 60.2 45.2 62 29Z" fill="url(#sparkGrad)"/>
+  <path d="M88 70C89 78.6 92.4 82 101 83C92.4 84 89 87.4 88 96C87 87.4 83.6 84 75 83C83.6 82 87 78.6 88 70Z" fill="#FDE68A"/>
+  <path d="M40 76C40.7 81.8 43.2 84.3 49 85C43.2 85.7 40.7 88.2 40 94C39.3 88.2 36.8 85.7 31 85C36.8 84.3 39.3 81.8 40 76Z" fill="#BAE6FD"/>
+</svg>

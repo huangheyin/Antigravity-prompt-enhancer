@@ -1,0 +1,657 @@
+import {
+  collectEnhancementContext,
+  extractLatestAssistantReply,
+  extractRunError,
+  formatContextBlockForLlm,
+  getProductRoots,
+  loopbackHttpJson,
+} from './context_scanner.mjs';
+
+const STYLE_INSTRUCTIONS = {
+  balanced: [
+    '采用 WorkBuddy 标准均衡风格：',
+    '1. 消除口语化废话与模糊歧义，把核心任务诉求改写得清晰、具体、可直接执行；',
+    '2. 若工作区上下文中存在与诉求直接相关的真实文件路径或技术栈约束，自然地将其融入指令（使用反引号标出真实相对路径），不要生硬堆砌无关目录；',
+    '3. 篇幅适中（一般为 1 个清晰主旨段 + 3~5 条关键执行要点），避免过度膨胀成冗长八股文。',
+  ].join('\n'),
+
+  structured: [
+    '采用深度结构化研发指令风格，按以下精炼模块组织输出：',
+    '- **任务目标**：一句话明确核心交付结果；',
+    '- **关联上下文与定位**：列出涉及的工作区真实文件相对路径、模块与技术栈背景；',
+    '- **实施要求与边界约束**：分点说明核心逻辑、兼容性/安全边界及代码规范要求；',
+    '- **验证标准**：说明完成后如何自测验证。',
+  ].join('\n'),
+
+  bugfix: [
+    '采用排错与缺陷修复专项风格：',
+    '1. 明确需要排查的异常现象或问题表征；',
+    '2. 结合工作区真实相关文件与 Git 变更文件指出优先检查的代码位置与调用链；',
+    '3. 要求先定位根因再实施最小化精准修复，避免破坏现有行为，并补充必要的验证或回归检查。',
+  ].join('\n'),
+
+  concise: [
+    '采用极简高信息密度风格：',
+    '控制在 1~3 句紧凑的专业技术指令内，直奔主题并点名关键真实文件路径与核心约束，不写任何多余铺垫或分节标题。',
+  ].join('\n'),
+};
+
+function splitLeadingSlashCommand(rawPrompt) {
+  const trimmed = String(rawPrompt || '').trim();
+  const match = /^(\/(?:plan|boost|grill-me|goal|browser|teamwork)\b)\s*([\s\S]*)$/i.exec(trimmed);
+  if (match && match[2]?.trim()) {
+    return { prefix: match[1] + ' ', body: match[2].trim() };
+  }
+  return { prefix: '', body: trimmed };
+}
+
+export function cleanEnhancedOutput(rawText, preservedPrefix = '') {
+  let text = String(rawText || '').trim();
+  if (!text) return '';
+
+  // Strip accidental outer single fenced code block if model wrapped the entire prompt
+  const outerFence = /^```(?:markdown|md|text|prompt)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
+  if (outerFence && outerFence[1]?.trim()) {
+    text = outerFence[1].trim();
+  }
+
+  // Strip common conversational preambles
+  text = text
+    .replace(/^(?:好的[，,。！!]?\s*)?(?:以下是|这是)?(?:为您|帮你)?(?:增强|优化|改写|润色)(?:后|过)?的(?:提示词|指令|Prompt)\s*[:：]\s*\r?\n*/i, '')
+    .replace(/^Here\s+is\s+the\s+(?:enhanced|optimized|rewritten)\s+prompt\s*:\s*\r?\n*/i, '')
+    .trim();
+
+  // Strip wrapping quotes if the entire multi-word text is quoted
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith('“') && text.endsWith('”'))) {
+    const inner = text.slice(1, -1).trim();
+    if (inner.length > 12) text = inner;
+  }
+
+  if (preservedPrefix && !text.toLowerCase().startsWith(preservedPrefix.trim().toLowerCase())) {
+    return `${preservedPrefix}${text}`;
+  }
+  return text;
+}
+
+export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', customRules = '', ctx }) {
+  const styleGuide = STYLE_INSTRUCTIONS[style] || STYLE_INSTRUCTIONS.balanced;
+  const contextBlock = formatContextBlockForLlm(ctx);
+
+  const systemPrompt = [
+    '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer，对标 WorkBuddy 输入框提示词增强引擎）。',
+    '你的唯一职责是：结合给定的【当前工作区真实上下文】，将用户在对话框中输入的【原始草稿】原地改写为清晰、准确、无歧义的高质量指令，供下游 Coding Agent 直接执行。',
+    '',
+    '### 铁律（必须严格遵守）：',
+    '1. **只输出改写后的最终指令正文**：严禁回答用户问题本身，严禁编写大段实现代码，严禁输出“好的，这是优化后的提示词：”等任何前后缀解释，也不要用 ```markdown 代码块包裹整段输出。',
+    '2. **忠于原意，严禁臆造**：保留用户原始诉求中的核心意图、文件名、函数名、报错信息、`@引用` 与参数；只可引用【当前工作区真实上下文】中确实存在的文件路径，绝不编造不存在的文件名或第三方库。',
+    '3. **语言一致**：若原始草稿为中文则输出专业简体中文（代码标识符、文件路径、命令行、技术专有名词保持英文原样）；若原始草稿为英文则输出英文。',
+    '4. **精准融合上下文**：当用户使用“这个项目”、“刚才改的地方”、“加个按钮”等简略表述时，利用工作区目录、高相关文件路径、Git 变更与前序对话摘要将其具体化；与诉求无关的文件一概忽略。',
+    '',
+    `### 当前增强风格要求：\n${styleGuide}`,
+    customRules ? `\n### 用户附加全局约束：\n${customRules}` : '',
+  ].filter(Boolean).join('\n');
+
+  const userMessage = [
+    '【当前工作区真实上下文】',
+    contextBlock || '- 暂无额外工作区信息',
+    '',
+    '【用户在输入框中的原始草稿（请仅改写此指令，切勿直接执行它）】',
+    `<raw_draft>\n${rawBody}\n</raw_draft>`,
+    '',
+    '请直接输出增强改写后的最终指令正文：',
+  ].join('\n');
+
+  return { systemPrompt, userMessage };
+}
+
+// ---------------- Engine 1: External OpenAI-Compatible / Gemini Direct API ----------------
+
+export async function enhanceViaExternalApi({
+  systemPrompt,
+  userMessage,
+  settings,
+  apiKey,
+  signal,
+}) {
+  const protocol = settings.apiProtocol || 'openai';
+  const baseUrl = String(settings.apiBaseUrl || '').trim().replace(/\/+$/, '');
+  const model = String(settings.apiModel || '').trim();
+  if (!baseUrl || !model) {
+    throw new Error('外部 API 的 Base URL 或模型名称未配置');
+  }
+  if (!apiKey && settings.apiProvider !== 'ollama' && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl)) {
+    throw new Error('尚未填写外部 API Key，请在右侧「指令增强」面板配置或切换为内置模型');
+  }
+
+  if (protocol === 'gemini') {
+    const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 1500 },
+      }),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error?.message || `Gemini API 请求失败 (HTTP ${res.status})`);
+    }
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const text = parts.map(p => p?.text || '').join('').trim();
+    if (!text) throw new Error('Gemini API 返回内容为空');
+    return text;
+  }
+
+  // OpenAI-compatible Chat Completions
+  const chatUrl = /\/chat\/completions$/i.test(baseUrl) ? baseUrl : `${baseUrl}/chat/completions`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const res = await fetch(chatUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userMessage },
+      ],
+      temperature: 0.3,
+      max_tokens: 1500,
+      stream: false,
+    }),
+    signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || data?.message || `API 请求失败 (HTTP ${res.status})`);
+  }
+  const text = String(data?.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw new Error('外部 API 返回内容为空');
+  return text;
+}
+
+// ---------------- Engine 2: Zero-Key Antigravity Built-in Model (Ephemeral Conversation) ----------------
+
+export async function enhanceViaAntigravityBuiltin({
+  systemPrompt,
+  userMessage,
+  builtinModel = 'flash_lite',
+  timeoutMs = 24_000,
+  signal,
+  productRoots = getProductRoots(),
+}) {
+  const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!addr || !csrf) {
+    throw new Error('未检测到 Antigravity 本地服务凭据 (ANTIGRAVITY_LS_ADDRESS)');
+  }
+
+  const baseUrl = `http://${addr}/product.v1.ConversationService`;
+  const headers = {
+    'Content-Type': 'application/json',
+    'Connect-Protocol-Version': '1',
+    'x-antigravity-csrf-token': csrf,
+  };
+
+  const combinedPrompt = [
+    '[IMPORTANT EXECUTION RULE: DO NOT CALL ANY TOOLS. Do NOT read files, search, or run commands. Respond immediately in plain text ONLY with the rewritten prompt.]',
+    '',
+    systemPrompt,
+    '',
+    userMessage,
+  ].join('\n');
+
+  let tempConvId = '';
+  const cleanup = async () => {
+    if (!tempConvId) return;
+    const cid = tempConvId;
+    tempConvId = '';
+    try {
+      const del = await loopbackHttpJson(`${baseUrl}/DeleteConversation`, {
+        method: 'POST',
+        headers,
+        body: { conversationId: cid },
+        timeoutMs: 3000,
+      });
+      if (!del.ok) {
+        await loopbackHttpJson(`${baseUrl}/UpdateConversation`, {
+          method: 'POST',
+          headers,
+          body: { conversationId: cid, annotations: { archived: true } },
+          timeoutMs: 2500,
+        });
+      }
+    } catch {}
+  };
+
+  try {
+    const createRes = await loopbackHttpJson(`${baseUrl}/CreateConversation`, {
+      method: 'POST',
+      headers,
+      body: {
+        title: '✨ Prompt Enhancer Draft',
+        model: builtinModel || 'flash_lite',
+        tags: ['agy-prompt-enhancer-ephemeral'],
+        prompt: [{ text: combinedPrompt }],
+      },
+      timeoutMs: 6000,
+    });
+
+    const conv = createRes.data?.conversation || createRes.data;
+    tempConvId = String(conv?.id || '').trim();
+    if (!createRes.ok || !tempConvId) {
+      const raw = String(createRes.data?.message || '');
+      if (/unknown model/i.test(raw)) {
+        const err = new Error(`内置模型 "${builtinModel}" 在当前 Antigravity 版本不可用，请在侧边面板「内置模型」中刷新列表后重新选择`);
+        err.code = 'UNKNOWN_MODEL';
+        // The server just told us the catalog drifted — drop the cache so the panel re-reads it.
+        modelCatalogCache = { ...modelCatalogCache, at: 0 };
+        throw err;
+      }
+      throw new Error(raw || `创建内置增强会话失败 (HTTP ${createRes.status})`);
+    }
+
+    const deadline = Date.now() + timeoutMs;
+    let seenRunning = conv?.state?.runState === 'RUN_STATE_RUNNING';
+
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new Error('已取消增强请求');
+      await new Promise(r => setTimeout(r, 380));
+      if (signal?.aborted) throw new Error('已取消增强请求');
+
+      const stRes = await loopbackHttpJson(`${baseUrl}/GetConversation`, {
+        method: 'POST',
+        headers,
+        body: { conversationId: tempConvId },
+        timeoutMs: 2500,
+      }).catch(() => null);
+
+      const curConv = stRes?.data?.conversation || stRes?.data;
+      const runState = String(curConv?.state?.runState || '');
+      if (runState === 'RUN_STATE_RUNNING') {
+        seenRunning = true;
+        continue;
+      }
+
+      if (runState === 'RUN_STATE_IDLE' || (!runState && seenRunning)) {
+        // Allow SQLite WAL flush
+        await new Promise(r => setTimeout(r, 160));
+        const reply = extractLatestAssistantReply(tempConvId, productRoots);
+        if (reply) return reply;
+        if (seenRunning) {
+          await new Promise(r => setTimeout(r, 320));
+          const retryReply = extractLatestAssistantReply(tempConvId, productRoots);
+          if (retryReply) return retryReply;
+          break;
+        }
+      }
+    }
+    // The run finished without an assistant message; most likely the upstream call failed
+    // (quota / rate limit). Report the real reason instead of blaming a timeout.
+    const runError = extractRunError(tempConvId, productRoots);
+    if (runError) {
+      const err = new Error(runError);
+      err.code = 'BUILTIN_RUN_FAILED';
+      throw err;
+    }
+    throw new Error('内置模型增强响应超时');
+  } finally {
+    await cleanup();
+  }
+}
+
+// ---------------- Built-in model catalogue (Antigravity Language Server) ----------------
+
+const MODEL_CATALOG_TTL_MS = 90_000;
+
+// Last-resort list used only when the language server cannot be reached. Kept short and
+// limited to ids that have stayed stable across recent builds.
+const FALLBACK_BUILTIN_MODELS = [
+  { id: 'flash_lite', label: 'Flash Lite（通用别名）', recommended: true, thinking: false, quotaRemaining: null, alias: true },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', recommended: true, quotaRemaining: null },
+  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', recommended: false, quotaRemaining: null },
+  { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', recommended: false, quotaRemaining: null },
+  { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', recommended: false, quotaRemaining: null },
+];
+
+let modelCatalogCache = { at: 0, models: [], source: 'none', error: '' };
+
+// Legacy ids the language server still resolves but no longer advertises. Kept so the
+// default setting stays selectable and clearly labelled instead of looking broken.
+const LEGACY_ALIASES = [
+  { id: 'flash_lite', label: 'Flash Lite（通用别名）', recommended: true, thinking: false, quotaRemaining: null, alias: true },
+];
+
+function withLegacyAliases(models) {
+  const ids = new Set(models.map(m => m.id));
+  const missing = LEGACY_ALIASES.filter(a => !ids.has(a.id));
+  return missing.length ? [...missing, ...models] : models;
+}
+
+/**
+ * Normalise the GetAvailableModels payload into a compact catalogue.
+ * Shape: { response: { models: { "<id>": { displayName, recommended, quotaInfo: { remainingFraction } } } } }
+ */
+export function parseAvailableModels(payload) {
+  const models = payload?.response?.models || payload?.models || null;
+  if (!models || typeof models !== 'object') return [];
+  const out = [];
+  for (const [id, meta] of Object.entries(models)) {
+    if (!id || !meta || typeof meta !== 'object') continue;
+    // tab_* are inline-completion models; *-image cannot do text rewrite.
+    if (/^tab_/i.test(id) || /-image$/i.test(id)) continue;
+    const quota = Number(meta?.quotaInfo?.remainingFraction);
+    const provider = String(meta?.apiProvider || meta?.modelProvider || '');
+    out.push({
+      id,
+      label: String(meta?.displayName || '').trim() || id,
+      recommended: Boolean(meta?.recommended),
+      thinking: Boolean(meta?.supportsThinking),
+      provider,
+      // remainingFraction is only meaningful for the Google quota pool; Anthropic models
+      // report 1 while actually being billed against a separate (often empty) credit balance.
+      quotaApplicable: /GOOGLE/i.test(provider) && Number.isFinite(quota),
+      quotaRemaining: Number.isFinite(quota) ? Math.max(0, Math.min(1, quota)) : null,
+    });
+  }
+  out.sort((a, b) => (Number(b.recommended) - Number(a.recommended)) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  return out;
+}
+
+export async function listBuiltinModels({ ttlMs = MODEL_CATALOG_TTL_MS, force = false } = {}) {
+  const now = Date.now();
+  if (!force && modelCatalogCache.models.length && now - modelCatalogCache.at < ttlMs) {
+    return { ...modelCatalogCache };
+  }
+
+  const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+
+  if (!addr || !csrf) {
+    if (modelCatalogCache.models.length) return { ...modelCatalogCache, stale: true };
+    modelCatalogCache = { at: now, models: FALLBACK_BUILTIN_MODELS, source: 'fallback', error: '未检测到 Antigravity 本地服务凭据' };
+    return { ...modelCatalogCache };
+  }
+
+  try {
+    const res = await loopbackHttpJson(`http://${addr}/exa.language_server_pb.LanguageServerService/GetAvailableModels`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': csrf,
+      },
+      body: {},
+      timeoutMs: 4000,
+    });
+    const models = res.ok ? withLegacyAliases(parseAvailableModels(res.data)) : [];
+    if (!models.length) throw new Error(`模型列表返回为空 (HTTP ${res.status})`);
+    modelCatalogCache = { at: now, models, source: 'language_server', error: '' };
+  } catch (err) {
+    const error = err?.message || '获取模型列表失败';
+    if (modelCatalogCache.models.length) {
+      modelCatalogCache = { ...modelCatalogCache, stale: true, error };
+    } else {
+      modelCatalogCache = { at: now, models: withLegacyAliases(FALLBACK_BUILTIN_MODELS), source: 'fallback', error };
+    }
+  }
+  return { ...modelCatalogCache };
+}
+
+export function getCachedBuiltinModels() {
+  return modelCatalogCache.models;
+}
+
+// ---------------- Engine 3: Instant Local Context-Aware Enhancer (0ms Offline / Fallback) ----------------
+
+function inferTaskKind(text) {
+  if (/报错|错误|失败|异常|卡住|崩溃|不生效|无效|修复|排查|bug|error|fix|fail|broken|crash/i.test(text)) {
+    return 'bugfix';
+  }
+  if (/重构|优化|精简|性能|提速|拆分|整理|refactor|optimize|clean/i.test(text)) {
+    return 'refactor';
+  }
+  if (/为什么|怎么|如何|分析|查看|解释|调研|原理|explain|how|why|review/i.test(text)) {
+    return 'research';
+  }
+  return 'feature';
+}
+
+export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRules = '', ctx }) {
+  const kind = style === 'bugfix' ? 'bugfix' : inferTaskKind(rawBody);
+  const files = ctx?.matchedFiles?.slice(0, 5) || [];
+  const dirty = ctx?.gitDirtyFiles?.slice(0, 4) || [];
+  const wsLine = ctx?.hasWorkspace
+    ? `当前工作区 \`${ctx.workspaceLabel}\`${ctx.techStack ? `（${ctx.techStack}）` : ''}`
+    : '';
+
+  if (style === 'concise') {
+    const parts = [
+      `请在${wsLine || '当前项目中'}完成以下任务：${rawBody.replace(/[。！!]+$/, '')}。`,
+      files.length ? `重点检查与修改相关文件：${files.map(f => `\`${f}\``).join('、')}。` : '',
+      kind === 'bugfix'
+        ? '请先定位根因再做最小化修复，并验证无回归问题。'
+        : '请遵循现有代码风格与模块边界，完成后执行必要的自测验证。',
+      customRules ? `${customRules}` : '',
+    ].filter(Boolean);
+    return parts.join(' ');
+  }
+
+  if (style === 'structured' || kind === 'bugfix') {
+    const lines = [];
+    lines.push(`### 任务目标`);
+    lines.push(rawBody);
+    lines.push('');
+    if (ctx?.hasWorkspace || files.length || dirty.length) {
+      lines.push(`### 工作区上下文定位`);
+      if (wsLine) lines.push(`- **所属工作区**：${wsLine}（路径：\`${ctx.workspacePath}\`）`);
+      if (files.length) lines.push(`- **优先关注文件**：${files.map(f => `\`${f}\``).join('、')}`);
+      if (dirty.length) lines.push(`- **近期未提交变更**：${dirty.map(f => `\`${f}\``).join('、')}`);
+      lines.push('');
+    }
+    lines.push(`### 实施要求与约束`);
+    if (kind === 'bugfix') {
+      lines.push(`1. 先阅读上述关联代码理清触发链路与根本原因，避免盲目打补丁；`);
+      lines.push(`2. 采用最小侵入方案修复问题，保持与现有接口、状态及异常处理风格一致；`);
+      lines.push(`3. 检查是否存在同类边界隐患，并运行相关测试或校验命令确认修复生效。`);
+    } else {
+      lines.push(`1. 充分复用工作区现有工具函数、架构约定与依赖，不引入不必要的外部包；`);
+      lines.push(`2. 完善边界条件与异常兜底处理，确保改动清晰可维护；`);
+      lines.push(`3. 完成后运行对应的构建、语法检查或单元测试验证结果。`);
+    }
+    if (customRules) {
+      lines.push(`4. 附加约束：${customRules}`);
+    }
+    return lines.join('\n');
+  }
+
+  // Default balanced style
+  const bullets = [];
+  if (files.length) {
+    bullets.push(`- **关联代码参考**：优先结合工作区中的 ${files.map(f => `\`${f}\``).join('、')} 梳理现有实现逻辑；`);
+  } else if (wsLine) {
+    bullets.push(`- **项目上下文**：基于${wsLine}现有的目录架构与代码规范进行实现；`);
+  }
+  if (dirty.length && !files.length) {
+    bullets.push(`- **近期改动上下文**：注意兼顾当前正在修改的 ${dirty.map(f => `\`${f}\``).join('、')}；`);
+  }
+  if (kind === 'research') {
+    bullets.push(`- **输出要求**：结合实际源码路径给出清晰结论、关键调用链路与可操作建议。`);
+  } else if (kind === 'refactor') {
+    bullets.push(`- **重构约束**：保持对外行为与核心功能兼容，遵循最小变更原则并通过校验测试。`);
+  } else {
+    bullets.push(`- **实现与验收**：复用现有模块约定处理好异常与边界情况，完成后执行必要的测试或运行验证。`);
+  }
+  if (customRules) {
+    bullets.push(`- **附加要求**：${customRules}`);
+  }
+
+  return [
+    rawBody,
+    '',
+    ...bullets,
+  ].join('\n');
+}
+
+// ---------------- Unified Enhancement Orchestrator ----------------
+
+export async function enhancePrompt({
+  rawPrompt,
+  convId = '',
+  workspaceHint = '',
+  explicitWorkspace = '',
+  styleOverride = '',
+  settings,
+  apiKey = '',
+  signal,
+  productRoots = getProductRoots(),
+}) {
+  const startedAt = Date.now();
+  const cleanRaw = String(rawPrompt || '').trim();
+  if (!cleanRaw) {
+    return { ok: false, error: '输入框草稿为空，请先输入简要诉求再点击增强' };
+  }
+
+  const { prefix, body } = splitLeadingSlashCommand(cleanRaw);
+  const effectiveStyle = styleOverride || settings.style || 'balanced';
+
+  const ctx = await collectEnhancementContext({
+    rawPrompt: body,
+    convId,
+    workspaceHint,
+    explicitWorkspace,
+    includeWorkspaceContext: settings.includeWorkspaceContext !== false,
+    includeRecentTurns: settings.includeRecentTurns !== false,
+    productRoots,
+  });
+
+  const { systemPrompt, userMessage } = buildPromptEnhancerPayload({
+    rawBody: body,
+    style: effectiveStyle,
+    customRules: settings.customRules || '',
+    ctx,
+  });
+
+  const timeoutMs = Math.max(6000, Math.min(60_000, (Number(settings.timeoutSec) || 25) * 1000));
+  const timeoutCtrl = new AbortController();
+  const timer = setTimeout(() => timeoutCtrl.abort(new Error('增强请求超时')), timeoutMs);
+  const onParentAbort = () => timeoutCtrl.abort(new Error('已取消增强'));
+  signal?.addEventListener?.('abort', onParentAbort, { once: true });
+
+  let enhancedRaw = '';
+  let engineUsed = '';
+  let fallbackNotice = '';
+
+  try {
+    const mode = settings.engine || 'auto';
+    const canUseExternal = Boolean(
+      settings.apiBaseUrl
+      && settings.apiModel
+      && (apiKey || settings.apiProvider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(settings.apiBaseUrl)),
+    );
+    const canUseBuiltin = Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
+
+    if (mode === 'local') {
+      enhancedRaw = enhanceViaLocalTemplate({ rawBody: body, style: effectiveStyle, customRules: settings.customRules, ctx });
+      engineUsed = 'local';
+    } else if (mode === 'api') {
+      enhancedRaw = await enhanceViaExternalApi({
+        systemPrompt,
+        userMessage,
+        settings,
+        apiKey,
+        signal: timeoutCtrl.signal,
+      });
+      engineUsed = `api:${settings.apiProvider || 'custom'}`;
+    } else if (mode === 'builtin') {
+      enhancedRaw = await enhanceViaAntigravityBuiltin({
+        systemPrompt,
+        userMessage,
+        builtinModel: settings.builtinModel || 'flash_lite',
+        timeoutMs,
+        signal: timeoutCtrl.signal,
+        productRoots,
+      });
+      engineUsed = `builtin:${settings.builtinModel || 'flash_lite'}`;
+    } else {
+      // mode === 'auto': External API (if configured) -> Antigravity Built-in -> Local Context Template
+      const errors = [];
+      if (canUseExternal) {
+        try {
+          enhancedRaw = await enhanceViaExternalApi({
+            systemPrompt,
+            userMessage,
+            settings,
+            apiKey,
+            signal: timeoutCtrl.signal,
+          });
+          engineUsed = `api:${settings.apiProvider || 'custom'}`;
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          errors.push(`外部 API: ${err.message}`);
+        }
+      }
+      if (!enhancedRaw && canUseBuiltin) {
+        try {
+          enhancedRaw = await enhanceViaAntigravityBuiltin({
+            systemPrompt,
+            userMessage,
+            builtinModel: settings.builtinModel || 'flash_lite',
+            timeoutMs,
+            signal: timeoutCtrl.signal,
+            productRoots,
+          });
+          engineUsed = `builtin:${settings.builtinModel || 'flash_lite'}`;
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          errors.push(`内置模型: ${err.message}`);
+        }
+      }
+      if (!enhancedRaw) {
+        enhancedRaw = enhanceViaLocalTemplate({ rawBody: body, style: effectiveStyle, customRules: settings.customRules, ctx });
+        engineUsed = 'local-fallback';
+        if (errors.length) {
+          fallbackNotice = `已自动切换离线工作区增强（${errors[0]}）`;
+        }
+      }
+    }
+
+    const enhancedPrompt = cleanEnhancedOutput(enhancedRaw, prefix);
+    if (!enhancedPrompt) {
+      return { ok: false, error: '生成的增强提示词为空' };
+    }
+
+    return {
+      ok: true,
+      rawPrompt: cleanRaw,
+      enhancedPrompt,
+      style: effectiveStyle,
+      engineUsed,
+      fallbackNotice,
+      durationMs: Date.now() - startedAt,
+      context: {
+        hasWorkspace: ctx.hasWorkspace,
+        workspacePath: ctx.workspacePath,
+        workspaceLabel: ctx.workspaceLabel,
+        techStack: ctx.techStack,
+        matchedFiles: ctx.matchedFiles,
+        gitDirtyFiles: ctx.gitDirtyFiles,
+        recentTurnCount: ctx.recentTurns.length,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message || '指令增强失败',
+      aborted: Boolean(signal?.aborted),
+      modelRejected: err?.code === 'UNKNOWN_MODEL',
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onParentAbort);
+  }
+}

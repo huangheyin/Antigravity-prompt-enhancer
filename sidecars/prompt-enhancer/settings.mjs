@@ -1,0 +1,258 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export const STYLE_PRESETS = [
+  {
+    id: 'balanced',
+    label: '✨ 标准均衡',
+    shortLabel: '均衡',
+    desc: 'WorkBuddy 默认风格：去废话、消歧义、注入真实工作区文件路径与技术栈约束，自然清晰不过度冗长。',
+  },
+  {
+    id: 'structured',
+    label: '📐 深度结构化',
+    shortLabel: '结构化',
+    desc: '按「背景与目标 / 关联工作区文件 / 实施细则与约束 / 验收标准」分块展开，适合复杂新功能与架构重构。',
+  },
+  {
+    id: 'bugfix',
+    label: '🐛 排错修复专项',
+    shortLabel: '排错',
+    desc: '聚焦异常现象、疑似关联文件与调用链、根因定位要求、最小化修复边界及回归验证。',
+  },
+  {
+    id: 'concise',
+    label: '⚡ 极简高密',
+    shortLabel: '极简',
+    desc: '浓缩为 1~3 句高信息密度的专业研发指令 + 精准相对路径锚点，极致省 Token。',
+  },
+];
+
+export const API_PROVIDER_PRESETS = [
+  {
+    id: 'deepseek',
+    name: 'DeepSeek 官方',
+    protocol: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    placeholderKey: 'sk-...',
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini API',
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-2.5-flash',
+    placeholderKey: 'AIzaSy...',
+  },
+  {
+    id: 'siliconflow',
+    name: '硅基流动 (SiliconFlow)',
+    protocol: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    placeholderKey: 'sk-...',
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    protocol: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash',
+    placeholderKey: 'sk-or-...',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI 官方 / 兼容反代',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    placeholderKey: 'sk-...',
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama 本地模型 (免 Key)',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5-coder:7b',
+    placeholderKey: 'ollama (可留空)',
+  },
+  {
+    id: 'custom',
+    name: '自定义 OpenAI 兼容接口',
+    protocol: 'openai',
+    baseUrl: '',
+    defaultModel: '',
+    placeholderKey: 'sk-...',
+  },
+];
+
+export const DEFAULT_SETTINGS = {
+  enabled: true,
+  shortcutEnabled: true,
+  buttonLabelMode: 'icon_text', // 'icon_text' | 'icon_only'
+  includeWorkspaceContext: true,
+  includeRecentTurns: true,
+  style: 'balanced',
+  engine: 'auto', // 'auto' | 'builtin' | 'api' | 'local'
+  builtinModel: 'flash_lite', // 'flash_lite' | 'flash'
+  apiProvider: 'deepseek',
+  apiProtocol: 'openai', // 'openai' | 'gemini'
+  apiBaseUrl: 'https://api.deepseek.com/v1',
+  apiModel: 'deepseek-chat',
+  customRules: '',
+  timeoutSec: 25,
+};
+
+export function getDataDir(customDir = '') {
+  if (customDir) return resolve(customDir);
+  if (process.env.AGY_PROMPT_ENHANCER_DATA_DIR) {
+    return resolve(process.env.AGY_PROMPT_ENHANCER_DATA_DIR);
+  }
+  if (process.env.PLUGIN_DATA) {
+    return resolve(process.env.PLUGIN_DATA);
+  }
+  return join(homedir(), '.gemini', 'config', 'plugin-data', 'agy-prompt-enhancer');
+}
+
+function writeJsonAtomic(filePath, obj) {
+  const dir = resolve(filePath, '..');
+  mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  renameSync(tmp, filePath);
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (!existsSync(filePath)) return fallback;
+    const raw = readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function maskApiKey(key) {
+  const s = String(key || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return `${s.slice(0, 2)}****${s.slice(-2)}`;
+  return `${s.slice(0, 4)}****${s.slice(-4)}`;
+}
+
+export function sanitizeSettings(raw = {}) {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const validStyles = new Set(STYLE_PRESETS.map(s => s.id));
+  const validEngines = new Set(['auto', 'builtin', 'api', 'local']);
+  const validProtocols = new Set(['openai', 'gemini']);
+  const validLabelModes = new Set(['icon_text', 'icon_only']);
+  // Model ids come from the live Antigravity catalogue, so accept any well-formed id
+  // instead of pinning a whitelist that goes stale on every release.
+  const rawBuiltinModel = String(merged.builtinModel || '').trim().slice(0, 80);
+
+  return {
+    enabled: Boolean(merged.enabled),
+    shortcutEnabled: Boolean(merged.shortcutEnabled),
+    buttonLabelMode: validLabelModes.has(merged.buttonLabelMode) ? merged.buttonLabelMode : 'icon_text',
+    includeWorkspaceContext: Boolean(merged.includeWorkspaceContext),
+    includeRecentTurns: Boolean(merged.includeRecentTurns),
+    style: validStyles.has(merged.style) ? merged.style : 'balanced',
+    engine: validEngines.has(merged.engine) ? merged.engine : 'auto',
+    builtinModel: /^[a-zA-Z0-9._-]+$/.test(rawBuiltinModel) ? rawBuiltinModel : 'flash_lite',
+    apiProvider: String(merged.apiProvider || 'deepseek').trim().slice(0, 40),
+    apiProtocol: validProtocols.has(merged.apiProtocol) ? merged.apiProtocol : 'openai',
+    apiBaseUrl: String(merged.apiBaseUrl || '').trim().replace(/\/+$/, '').slice(0, 300),
+    apiModel: String(merged.apiModel || '').trim().slice(0, 120),
+    customRules: String(merged.customRules || '').trim().slice(0, 1200),
+    timeoutSec: Math.max(6, Math.min(60, Number(merged.timeoutSec) || 25)),
+  };
+}
+
+export function createSettingsStore({ dataDir = '' } = {}) {
+  const dir = getDataDir(dataDir);
+  const settingsFile = join(dir, 'settings.json');
+  const secretsFile = join(dir, 'secrets.json');
+  const historyFile = join(dir, 'history.json');
+
+  let cachedSettings = null;
+
+  const read = () => {
+    if (!cachedSettings) {
+      cachedSettings = sanitizeSettings(readJsonSafe(settingsFile, DEFAULT_SETTINGS));
+    }
+    return { ...cachedSettings };
+  };
+
+  const update = (patch = {}) => {
+    const cur = read();
+    const next = sanitizeSettings({ ...cur, ...(patch || {}) });
+    cachedSettings = next;
+    writeJsonAtomic(settingsFile, next);
+    return { ...next };
+  };
+
+  const readApiKey = () => {
+    const sec = readJsonSafe(secretsFile, {});
+    return String(sec.apiKey || '').trim();
+  };
+
+  const saveApiKey = apiKey => {
+    const clean = String(apiKey ?? '').trim();
+    writeJsonAtomic(secretsFile, { apiKey: clean, updatedAt: new Date().toISOString() });
+    return clean;
+  };
+
+  const getPublicSettings = () => {
+    const s = read();
+    const key = readApiKey();
+    return {
+      ...s,
+      hasApiKey: Boolean(key) || s.apiProvider === 'ollama',
+      maskedApiKey: maskApiKey(key),
+    };
+  };
+
+  const readHistory = (limit = 25) => {
+    const data = readJsonSafe(historyFile, { items: [] });
+    const list = Array.isArray(data.items) ? data.items : [];
+    return list.slice(0, Math.max(1, Math.min(50, Number(limit) || 25)));
+  };
+
+  const appendHistory = entry => {
+    const list = readHistory(30);
+    const item = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      rawPrompt: String(entry?.rawPrompt || '').slice(0, 4000),
+      enhancedPrompt: String(entry?.enhancedPrompt || '').slice(0, 8000),
+      style: String(entry?.style || 'balanced'),
+      engineUsed: String(entry?.engineUsed || 'unknown'),
+      workspacePath: String(entry?.workspacePath || ''),
+      workspaceLabel: String(entry?.workspaceLabel || '全局对话'),
+      matchedFiles: Array.isArray(entry?.matchedFiles) ? entry.matchedFiles.slice(0, 10) : [],
+      durationMs: Math.max(0, Number(entry?.durationMs) || 0),
+    };
+    const next = [item, ...list.filter(x => x.rawPrompt !== item.rawPrompt || x.style !== item.style)].slice(0, 30);
+    writeJsonAtomic(historyFile, { items: next });
+    return item;
+  };
+
+  const clearHistory = () => {
+    writeJsonAtomic(historyFile, { items: [] });
+    return [];
+  };
+
+  return {
+    dataDir: dir,
+    read,
+    update,
+    readApiKey,
+    saveApiKey,
+    getPublicSettings,
+    readHistory,
+    appendHistory,
+    clearHistory,
+  };
+}

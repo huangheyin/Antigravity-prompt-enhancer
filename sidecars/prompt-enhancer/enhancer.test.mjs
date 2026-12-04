@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { pageInstallPromptEnhancerRuntime } from './cdp_injector.mjs';
+import {
+  collectEnhancementContext,
+  extractAssistantTextFromStepPayload,
+  extractRunError,
+  extractUserTextFromStepPayload,
+  fileUriToPath,
+  formatContextBlockForLlm,
+  matchRelevantFiles,
+  parsePbFields,
+} from './context_scanner.mjs';
+import {
+  buildPromptEnhancerPayload,
+  cleanEnhancedOutput,
+  enhancePrompt,
+  enhanceViaLocalTemplate,
+  parseAvailableModels,
+} from './llm_enhancer.mjs';
+import { createSettingsStore, maskApiKey, sanitizeSettings } from './settings.mjs';
+import { createPanelHtml } from './ui_panel.mjs';
+
+function varint(n) {
+  const out = [];
+  let v = n >>> 0;
+  while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+  out.push(v);
+  return Buffer.from(out);
+}
+
+function pbLen(field, buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf, 'utf8');
+  return Buffer.concat([varint((field << 3) | 2), varint(b.length), b]);
+}
+
+function makeWorkspace() {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pe-ws-'));
+  mkdirSync(join(dir, 'src', 'components'), { recursive: true });
+  mkdirSync(join(dir, 'node_modules', 'junk'), { recursive: true });
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module', dependencies: { react: '^18', vite: '^5' }, scripts: { dev: 'vite', test: 'vitest' } }));
+  writeFileSync(join(dir, 'AGENTS.md'), '# Rules\n所有注释使用中文。');
+  writeFileSync(join(dir, 'src', 'server.mjs'), 'export {}');
+  writeFileSync(join(dir, 'src', 'components', 'SettingsPanel.tsx'), 'export {}');
+  writeFileSync(join(dir, 'src', 'retry_client.ts'), 'export {}');
+  writeFileSync(join(dir, 'node_modules', 'junk', 'index.js'), '');
+  return dir;
+}
+
+test('settings sanitize, mask and persistence', () => {
+  const s = sanitizeSettings({ style: 'nope', engine: 'api', timeoutSec: 999, apiBaseUrl: 'https://x.com/v1///' });
+  assert.equal(s.style, 'balanced');
+  assert.equal(s.engine, 'api');
+  assert.equal(s.timeoutSec, 60);
+  assert.equal(s.apiBaseUrl, 'https://x.com/v1');
+  assert.equal(maskApiKey('sk-1234567890abcd'), 'sk-1****abcd');
+
+  // Model ids come from the live catalogue, so any well-formed id must survive sanitising
+  assert.equal(sanitizeSettings({ builtinModel: 'claude-sonnet-5-5-low' }).builtinModel, 'claude-sonnet-5-5-low');
+  assert.equal(sanitizeSettings({ builtinModel: 'gemini-4-hydrogen-xhigh' }).builtinModel, 'gemini-4-hydrogen-xhigh');
+  assert.equal(sanitizeSettings({ builtinModel: 'bad id; rm -rf' }).builtinModel, 'flash_lite');
+  assert.equal(sanitizeSettings({}).builtinModel, 'flash_lite');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pe-data-'));
+  try {
+    const store = createSettingsStore({ dataDir: dir });
+    store.update({ style: 'bugfix' });
+    store.saveApiKey('sk-secret-xyz-9876');
+    const pub = store.getPublicSettings();
+    assert.equal(pub.style, 'bugfix');
+    assert.equal(pub.hasApiKey, true);
+    assert.ok(!JSON.stringify(pub).includes('sk-secret-xyz-9876'), 'public settings must not leak api key');
+    store.appendHistory({ rawPrompt: 'a', enhancedPrompt: 'b' });
+    assert.equal(store.readHistory().length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('protobuf step payload parsing (user + assistant)', () => {
+  const userPayload = pbLen(19, pbLen(2, '给项目加重试'));
+  assert.equal(extractUserTextFromStepPayload(userPayload), '给项目加重试');
+  const asstPayload = pbLen(20, Buffer.concat([pbLen(3, 'thinking...'), pbLen(8, '增强后的指令')]));
+  assert.equal(extractAssistantTextFromStepPayload(asstPayload), '增强后的指令');
+  assert.equal(parsePbFields(Buffer.from([0xff])).length, 0);
+});
+
+test('file uri to path', () => {
+  if (process.platform === 'win32') {
+    assert.match(fileUriToPath('file:///d%3A/%E6%8F%92%E4%BB%B6'), /^d:\\插件$/i);
+  } else {
+    assert.equal(fileUriToPath('file:///tmp/a%20b'), '/tmp/a b');
+  }
+});
+
+test('relevance matcher maps chinese intent + explicit names to real files', () => {
+  const files = ['src/server.mjs', 'src/components/SettingsPanel.tsx', 'src/retry_client.ts', 'README.md', 'docs/guide.md'];
+  const hits = matchRelevantFiles(files, '给设置面板加一个快捷键配置项', [], 5);
+  assert.ok(hits.includes('src/components/SettingsPanel.tsx'), JSON.stringify(hits));
+  const hits2 = matchRelevantFiles(files, '修一下 retry_client 的超时重试', [], 5);
+  assert.equal(hits2[0], 'src/retry_client.ts');
+  const hits3 = matchRelevantFiles(files, '今天天气不错', [], 5);
+  assert.equal(hits3.length, 0);
+});
+
+test('collectEnhancementContext scans explicit workspace and skips ignored dirs', async () => {
+  const ws = makeWorkspace();
+  try {
+    const ctx = await collectEnhancementContext({
+      rawPrompt: '给设置面板加个开关',
+      explicitWorkspace: ws,
+      includeRecentTurns: false,
+      productRoots: [],
+    });
+    assert.equal(ctx.hasWorkspace, true);
+    assert.match(ctx.techStack, /Node\.js \(ESM\).*react/);
+    assert.ok(ctx.matchedFiles.includes('src/components/SettingsPanel.tsx'));
+    assert.ok(ctx.treeLines.some(l => l.startsWith('src/')));
+    assert.ok(!ctx.treeLines.some(l => l.startsWith('node_modules')));
+    assert.match(ctx.projectRules, /AGENTS\.md/);
+    const block = formatContextBlockForLlm(ctx);
+    assert.match(block, /SettingsPanel\.tsx/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('cleanEnhancedOutput strips fences, preambles and keeps slash prefix', () => {
+  assert.equal(cleanEnhancedOutput('```markdown\n实现 X\n```'), '实现 X');
+  assert.equal(cleanEnhancedOutput('好的，以下是增强后的提示词：\n实现 Y'), '实现 Y');
+  assert.equal(cleanEnhancedOutput('重构模块 Z', '/plan '), '/plan 重构模块 Z');
+});
+
+test('payload builder embeds draft and context; local template references matched files', () => {
+  const ctx = {
+    hasWorkspace: true, workspacePath: '/w', workspaceLabel: 'w', techStack: 'Node.js',
+    treeLines: ['src/'], matchedFiles: ['src/a.ts'], gitDirtyFiles: [], projectRules: '', recentTurns: [],
+  };
+  const { systemPrompt, userMessage } = buildPromptEnhancerPayload({ rawBody: '加个重试', style: 'structured', ctx });
+  assert.match(systemPrompt, /任务目标/);
+  assert.match(userMessage, /<raw_draft>\n加个重试\n<\/raw_draft>/);
+  assert.match(userMessage, /src\/a\.ts/);
+  for (const style of ['balanced', 'structured', 'bugfix', 'concise']) {
+    const out = enhanceViaLocalTemplate({ rawBody: '接口偶发报错', style, ctx });
+    assert.match(out, /src\/a\.ts/, style);
+  }
+});
+
+test('enhancePrompt local engine end-to-end with explicit workspace', async () => {
+  const ws = makeWorkspace();
+  try {
+    const res = await enhancePrompt({
+      rawPrompt: '/plan 给设置面板加个快捷键配置',
+      explicitWorkspace: ws,
+      settings: sanitizeSettings({ engine: 'local', includeRecentTurns: false }),
+      productRoots: [],
+    });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.engineUsed, 'local');
+    assert.ok(res.enhancedPrompt.startsWith('/plan '));
+    assert.match(res.enhancedPrompt, /SettingsPanel\.tsx/);
+    const empty = await enhancePrompt({ rawPrompt: '   ', settings: sanitizeSettings({}), productRoots: [] });
+    assert.equal(empty.ok, false);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('built-in model catalogue parsing keeps chat models, sorts recommended first', () => {
+  const payload = {
+    response: {
+      models: {
+        tab_flash_lite_preview: { displayName: '' },
+        'gemini-3.1-flash-image': { displayName: 'Gemini 3.1 Flash Image' },
+        'gemini-4-neon-low': { displayName: 'Gemini 4 Neon (Low)', recommended: true, quotaInfo: { remainingFraction: 0.5 } },
+        'claude-sonnet-5-5-low': { displayName: 'Claude Sonnet 5.5 (Low)', recommended: false, quotaInfo: { remainingFraction: 1 } },
+        'no-name-model': { displayName: '', recommended: false },
+      },
+    },
+  };
+  const list = parseAvailableModels(payload);
+  assert.deepEqual(list.map(m => m.id), ['gemini-4-neon-low', 'claude-sonnet-5-5-low', 'no-name-model']);
+  assert.equal(list[0].quotaRemaining, 0.5);
+  assert.equal(list[0].recommended, true);
+  assert.equal(list[1].quotaRemaining, 1);
+  assert.equal(list[2].label, 'no-name-model', 'falls back to the id when displayName is empty');
+  assert.deepEqual(parseAvailableModels(null), []);
+  assert.deepEqual(parseAvailableModels({ response: { models: [] } }), []);
+});
+
+test('extractRunError reports the upstream failure instead of a fake timeout', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pe-runerr-'));
+  const cid = 'testsession01';
+  try {
+    mkdirSync(join(dir, 'conversations'), { recursive: true });
+    const db = new DatabaseSync(join(dir, 'conversations', `${cid}.db`));
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)');
+    const insert = db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
+    insert.run(0, 14, pbLen(19, pbLen(2, '你好')));
+    insert.run(1, 17, Buffer.concat([
+      pbLen(1, 'Your AI credits balance is too low to continue.'),
+      pbLen(2, JSON.stringify({ error: { code: 429, message: 'Resource has been exhausted' } })),
+    ]));
+    db.close();
+
+    assert.match(extractRunError(cid, [dir]), /额度已用尽/);
+    assert.equal(extractRunError('nosuchsession', [dir]), '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('page runtime and panel html are syntactically valid when serialized', () => {
+  const src = `(${pageInstallPromptEnhancerRuntime.toString()})`;
+  assert.doesNotThrow(() => new Function(`return ${src};`));
+  const html = createPanelHtml();
+  const script = html.split('<script>')[1].split('</script>')[0];
+  assert.doesNotThrow(() => new Function(script));
+  assert.ok(!html.includes('${'));
+});

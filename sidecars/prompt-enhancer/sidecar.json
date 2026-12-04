@@ -1,0 +1,20 @@
+{
+  "command": "node",
+  "args": [
+    "server.mjs"
+  ],
+  "display_name": "指令增强 (Prompt Enhancer)",
+  "description": "还原 WorkBuddy 输入框右下角「✨ 增强」原生交互：自动结合当前工作区代码结构、Git 变更与对话历史原地润色指令，支持一键还原与多引擎切换。",
+  "has_web_ui": true,
+  "restart_policy": "always",
+  "ui_config": {
+    "display_name": "指令增强",
+    "views": [
+      {
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "path": "/",
+        "title": "指令增强"
+      }
+    ]
+  }
+}

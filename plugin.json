@@ -1,0 +1,22 @@
+{
+  "name": "agy-prompt-enhancer",
+  "displayName": "AGY Prompt Enhancer · 指令增强",
+  "version": "1.1.0",
+  "description": "还原 WorkBuddy 原生对话框「✨ 一键指令增强」交互并内置 /enhance 斜杠技能：自动感知当前会话绑定的工作区目录树、技术栈、关联源码路径、Git 改动与最近对话上下文，在发送前将简短口语草稿原地改写为结构化高质量 Prompt（支持一键还原原文、Alt+E 快捷键、实时切换内置模型、免 Key 内置通道与自定义 API 双引擎）。",
+  "logo": "assets/logo.svg",
+  "license": "MIT",
+  "homepage": "https://github.com/huangheyin/Antigravity-prompt-enhancer",
+  "repository": "https://github.com/huangheyin/Antigravity-prompt-enhancer",
+  "keywords": [
+    "prompt",
+    "enhancer",
+    "composer",
+    "workspace-context",
+    "antigravity"
+  ],
+  "suggestedPrompts": [
+    "/enhance 帮我给当前项目加一个优雅的错误重试和超时处理机制",
+    "/enhance 排查一下为什么偶发请求卡住，顺便补上单元测试",
+    "打开指令增强面板，切换内置模型或配置极速 API"
+  ]
+}
