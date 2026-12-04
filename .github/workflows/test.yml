@@ -1,0 +1,44 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Show runtime
+        run: node -v
+
+      - name: Syntax check
+        working-directory: sidecars/prompt-enhancer
+        run: |
+          for f in *.mjs; do
+            node --check "$f"
+            echo "ok $f"
+          done
+
+      - name: Unit tests
+        working-directory: sidecars/prompt-enhancer
+        run: node --test enhancer.test.mjs
+
+      - name: Validate plugin manifest
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('plugin.json', 'utf8'));
+            if (!p.name || !p.version) throw new Error('plugin.json missing name/version');
+            if (!fs.existsSync(p.logo || '')) throw new Error('logo not found: ' + p.logo);
+            const sidecar = JSON.parse(fs.readFileSync('sidecars/prompt-enhancer/sidecar.json', 'utf8'));
+            if (!Array.isArray(sidecar.args) || !sidecar.has_web_ui) throw new Error('sidecar.json invalid');
+            console.log('plugin', p.name, p.version, 'ok');
+          "
