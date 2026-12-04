@@ -1,5 +1,8 @@
 # AGY Prompt Enhancer · 指令增强
 
+[![test](https://github.com/huangheyin/Antigravity-prompt-enhancer/actions/workflows/test.yml/badge.svg)](https://github.com/huangheyin/Antigravity-prompt-enhancer/actions/workflows/test.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 为 Antigravity 桌面端补上 WorkBuddy 同款的 **「✨ 一键指令增强」**：在对话输入框里写一句口语化草稿，点击按钮（或 `Alt+E`）即可**原地**改写为结构化、可直接执行的研发指令。改写时会自动结合当前会话绑定的工作区目录树、技术栈、高相关源码路径、Git 未提交改动与前序对话摘要。
 
 - 输入框旁的 `✨ 增强` 按钮由 Sidecar 通过 CDP 注入，支持一键还原、风格切换、深浅色自适应
