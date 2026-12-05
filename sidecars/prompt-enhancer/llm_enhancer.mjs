@@ -55,6 +55,9 @@ export function cleanEnhancedOutput(rawText, preservedPrefix = '') {
     text = outerFence[1].trim();
   }
 
+  // 内置通道偶发把注入的执行规则行一起吐出来，清掉以免污染用户草稿
+  text = text.replace(/^\s*\[IMPORTANT[^\]]{0,320}\]\s*\r?\n*/i, '');
+
   // Strip common conversational preambles
   text = text
     .replace(/^(?:好的[，,。！!]?\s*)?(?:以下是|这是)?(?:为您|帮你)?(?:增强|优化|改写|润色)(?:后|过)?的(?:提示词|指令|Prompt)\s*[:：]\s*\r?\n*/i, '')
@@ -86,6 +89,7 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
     '2. **忠于原意，严禁臆造**：保留用户原始诉求中的核心意图、文件名、函数名、报错信息、`@引用` 与参数；只可引用【当前工作区真实上下文】中确实存在的文件路径，绝不编造不存在的文件名或第三方库。',
     '3. **语言一致**：若原始草稿为中文则输出专业简体中文（代码标识符、文件路径、命令行、技术专有名词保持英文原样）；若原始草稿为英文则输出英文。',
     '4. **精准融合上下文**：当用户使用“这个项目”、“刚才改的地方”、“加个按钮”等简略表述时，利用工作区目录、高相关文件路径、Git 变更与前序对话摘要将其具体化；与诉求无关的文件一概忽略。',
+    '5. **禁止复述与说教**：不要在输出里重复上述任何规则、不要解释你打算怎么写、不要以“根据指令要求”“基于当前工作区”开头做说明，直接给出最终指令正文即可。',
     '',
     `### 当前增强风格要求：\n${styleGuide}`,
     customRules ? `\n### 用户附加全局约束：\n${customRules}` : '',
@@ -106,6 +110,23 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
 
 // ---------------- Engine 1: External OpenAI-Compatible / Gemini Direct API ----------------
 
+function redactUrl(u) {
+  return String(u || '').replace(/([?&]key=)[^&]*/gi, '$1***');
+}
+
+/** Turn a bare "fetch failed" into an actionable message without leaking the key. */
+function describeNetworkFailure(err, url) {
+  const name = String(err?.name || '');
+  const msg = String(err?.message || '');
+  const where = redactUrl(url);
+  if (name === 'AbortError' || /aborted|timeout/i.test(msg)) return `API 请求超时或被取消（${where}）`;
+  if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return `无法解析 API 域名，请检查 Base URL（${where}）`;
+  if (/ECONNREFUSED/i.test(msg)) return `API 端口拒绝连接，服务未启动或端口写错（${where}）`;
+  if (/certificate|SSL|TLS/i.test(msg)) return `TLS 握手失败，可能是证书或代理问题（${where}）`;
+  if (/proxy|tunnel|CONNECT/i.test(msg)) return `代理连接失败，本地代理可能不可用（${where}）`;
+  return `无法连接 API，网络不可达或 Base URL 有误（${where}）：${msg || 'fetch failed'}`;
+}
+
 export async function enhanceViaExternalApi({
   systemPrompt,
   userMessage,
@@ -125,16 +146,21 @@ export async function enhanceViaExternalApi({
 
   if (protocol === 'gemini') {
     const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 1500 },
-      }),
-      signal,
-    });
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userMessage }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 1500 },
+        }),
+        signal,
+      });
+    } catch (err) {
+      throw new Error(describeNetworkFailure(err, endpoint));
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data?.error?.message || `Gemini API 请求失败 (HTTP ${res.status})`);
@@ -150,27 +176,34 @@ export async function enhanceViaExternalApi({
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  const res = await fetch(chatUrl, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      temperature: 0.3,
-      max_tokens: 1500,
-      stream: false,
-    }),
-    signal,
-  });
+  let res;
+  try {
+    res = await fetch(chatUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userMessage },
+        ],
+        temperature: 0.3,
+        max_tokens: 1500,
+        stream: false,
+      }),
+      signal,
+    });
+  } catch (err) {
+    // 裸的 "fetch failed" 对用户没有信息量，补上地址与可能原因
+    throw new Error(describeNetworkFailure(err, chatUrl));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error?.message || data?.message || `API 请求失败 (HTTP ${res.status})`);
+    const detail = data?.error?.message || data?.message || `API 请求失败 (HTTP ${res.status})`;
+    throw new Error(`${detail} (HTTP ${res.status} · ${chatUrl})`);
   }
   const text = String(data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new Error('外部 API 返回内容为空');
+  if (!text) throw new Error(`外部 API 返回内容为空 (${chatUrl})`);
   return text;
 }
 
@@ -606,6 +639,8 @@ export async function enhancePrompt({
             productRoots,
           });
           engineUsed = `builtin:${settings.builtinModel || 'flash_lite'}`;
+          // 外部 API 被跳过/失败时要说清楚，否则用户会以为自己的 Key 生效了
+          if (errors.length) fallbackNotice = `外部 API 不可用，已改用内置模型（${errors[0]}）`;
         } catch (err) {
           if (signal?.aborted) throw err;
           errors.push(`内置模型: ${err.message}`);

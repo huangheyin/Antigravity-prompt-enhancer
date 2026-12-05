@@ -133,6 +133,12 @@ test('cleanEnhancedOutput strips fences, preambles and keeps slash prefix', () =
   assert.equal(cleanEnhancedOutput('```markdown\n实现 X\n```'), '实现 X');
   assert.equal(cleanEnhancedOutput('好的，以下是增强后的提示词：\n实现 Y'), '实现 Y');
   assert.equal(cleanEnhancedOutput('重构模块 Z', '/plan '), '/plan 重构模块 Z');
+  // 内置模型偶发把注入的执行规则行一起返回
+  assert.equal(
+    cleanEnhancedOutput('[IMPORTANT EXECUTION RULE: DO NOT CALL ANY TOOLS. Respond in plain text ONLY.]\n\n实现 W'),
+    '实现 W',
+  );
+  assert.equal(cleanEnhancedOutput('实现 V', '/plan '), '/plan 实现 V');
 });
 
 test('payload builder embeds draft and context; local template references matched files', () => {
