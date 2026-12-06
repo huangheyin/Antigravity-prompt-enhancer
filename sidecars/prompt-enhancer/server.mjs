@@ -7,11 +7,12 @@ import { startPromptEnhancerInjector } from './cdp_injector.mjs';
 import { collectEnhancementContext, ensureNoProxyLoopback, getProductRoots } from './context_scanner.mjs';
 import { enhancePrompt, getCachedBuiltinModels, listBuiltinModels, probeExternalApi } from './llm_enhancer.mjs';
 import { API_PROVIDER_PRESETS, createSettingsStore, STYLE_PRESETS } from './settings.mjs';
+import { resolveLocale } from './i18n.mjs';
 import { createPanelHtml } from './ui_panel.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '../..');
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 for (const stream of [process.stdout, process.stderr]) {
   stream?.on?.('error', err => { if (err?.code !== 'EPIPE') throw err; });
@@ -265,7 +266,7 @@ let httpServer = null;
 
 if (/^\d{2,5}$/.test(webPortRaw)) {
   const port = Number(webPortRaw);
-  const html = createPanelHtml();
+  const panelHtml = req => createPanelHtml({ locale: resolveLocale(store.read().locale, req.headers['accept-language' ] || '') });
   httpServer = createServer(async (req, res) => {
     let url;
     try {
@@ -279,7 +280,7 @@ if (/^\d{2,5}$/.test(webPortRaw)) {
       return;
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-      const buf = Buffer.from(html, 'utf8');
+      const buf = Buffer.from(panelHtml(req), 'utf8');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': buf.length, 'Cache-Control': 'no-cache' });
       res.end(buf);
       return;

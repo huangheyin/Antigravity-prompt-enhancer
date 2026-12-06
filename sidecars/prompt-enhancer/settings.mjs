@@ -6,26 +6,34 @@ export const STYLE_PRESETS = [
   {
     id: 'balanced',
     label: '✨ 标准均衡',
+    labelEn: '✨ Balanced',
     shortLabel: '均衡',
     desc: 'WorkBuddy 默认风格：去废话、消歧义、注入真实工作区文件路径与技术栈约束，自然清晰不过度冗长。',
+    descEn: 'WorkBuddy default: strips filler, removes ambiguity, weaves in real workspace paths and stack constraints. Clear without bloat.',
   },
   {
     id: 'structured',
     label: '📐 深度结构化',
+    labelEn: '📐 Structured',
     shortLabel: '结构化',
     desc: '按「背景与目标 / 关联工作区文件 / 实施细则与约束 / 验收标准」分块展开，适合复杂新功能与架构重构。',
+    descEn: 'Sections for goal, related workspace files, implementation constraints and acceptance criteria. Good for complex features and refactors.',
   },
   {
     id: 'bugfix',
     label: '🐛 排错修复专项',
+    labelEn: '🐛 Bugfix',
     shortLabel: '排错',
     desc: '聚焦异常现象、疑似关联文件与调用链、根因定位要求、最小化修复边界及回归验证。',
+    descEn: 'Focuses on the symptom, likely files and call chain, root-cause first, minimal fix and regression checks.',
   },
   {
     id: 'concise',
     label: '⚡ 极简高密',
+    labelEn: '⚡ Concise',
     shortLabel: '极简',
     desc: '浓缩为 1~3 句高信息密度的专业研发指令 + 精准相对路径锚点，极致省 Token。',
+    descEn: 'Compressed into 1–3 dense sentences with precise relative-path anchors. Minimal tokens.',
   },
 ];
 
@@ -94,6 +102,7 @@ export const DEFAULT_SETTINGS = {
   buttonLabelMode: 'icon_text', // 'icon_text' | 'icon_only'
   includeWorkspaceContext: true,
   includeRecentTurns: true,
+  locale: 'auto',
   recentFallback: false,
   style: 'balanced',
   engine: 'auto', // 'auto' | 'builtin' | 'api' | 'local'
@@ -160,6 +169,7 @@ export function sanitizeSettings(raw = {}) {
     includeWorkspaceContext: Boolean(merged.includeWorkspaceContext),
     includeRecentTurns: Boolean(merged.includeRecentTurns),
     recentFallback: Boolean(merged.recentFallback),
+    locale: ['auto', 'zh', 'en'].includes(String(merged.locale)) ? String(merged.locale) : 'auto',
     style: validStyles.has(merged.style) ? merged.style : 'balanced',
     engine: validEngines.has(merged.engine) ? merged.engine : 'auto',
     builtinModel: /^[a-zA-Z0-9._-]+$/.test(rawBuiltinModel) ? rawBuiltinModel : 'flash_lite',

@@ -320,6 +320,44 @@ test('probeExternalApi reports latency on success and maps auth failures', async
   }
 });
 
+test('i18n: every panel marker and T() key has an English entry', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { PANEL_EN, PAGE_EN, translateMarkers, resolveLocale } = await import('./i18n.mjs');
+  const panelSrc = readFileSync(new URL('./ui_panel.mjs', import.meta.url), 'utf8');
+  const injectorSrc = readFileSync(new URL('./cdp_injector.mjs', import.meta.url), 'utf8');
+
+  const markerKeys = [...panelSrc.matchAll(/\{\{t:([^{}]+)\}\}/g)].map(m => m[1].trim());
+  const tCalls = [...panelSrc.matchAll(/\bT\('([^']+)'/g)].map(m => m[1]);
+  const trCalls = [...injectorSrc.matchAll(/\btr\('([^']+)'/g)].map(m => m[1]);
+
+  const missing = [];
+  for (const k of new Set([...markerKeys, ...tCalls])) if (!PANEL_EN[k]) missing.push('panel: ' + k);
+  for (const k of new Set(trCalls)) if (!PAGE_EN[k]) missing.push('page: ' + k);
+  assert.deepEqual(missing, [], 'missing English entries:\n' + missing.join('\n'));
+
+  assert.equal(resolveLocale('auto', 'en-US'), 'en');
+  assert.equal(resolveLocale('auto', 'zh-CN'), 'zh');
+  assert.equal(resolveLocale('zh', 'en-US'), 'zh');
+  assert.equal(resolveLocale('en', 'zh-CN'), 'en');
+
+  assert.equal(translateMarkers('{{t:运行状态}}', 'en'), 'Status');
+  assert.equal(translateMarkers('{{t:运行状态}}', 'zh'), '运行状态');
+});
+
+test('i18n: English panel renders without leftover Chinese', async () => {
+  const { createPanelHtml } = await import('./ui_panel.mjs');
+  const en = createPanelHtml({ locale: 'en' });
+  const body = en.replace(/<script[\s\S]*?<\/script>/, '');
+  assert.ok(!/\{\{t:/.test(en), 'unresolved markers');
+  // 「中文」是语言选项的原生名称，允许保留
+  const leftover = [...body.matchAll(/[^\n<>]*[\u4e00-\u9fa5][^\n<>]*/g)]
+    .map(m => m[0].trim())
+    .filter(Boolean)
+    .filter(s => s !== '中文');
+  assert.deepEqual(leftover, [], 'leftover Chinese in EN panel:\n' + leftover.join('\n'));
+  assert.match(en, /<html lang="en">/);
+});
+
 test('page runtime and panel html are syntactically valid when serialized', () => {
   const src = `(${pageInstallPromptEnhancerRuntime.toString()})`;
   assert.doesNotThrow(() => new Function(`return ${src};`));

@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureNoProxyLoopback, loopbackHttpJson } from './context_scanner.mjs';
+import { PAGE_EN } from './i18n.mjs';
 import { STYLE_PRESETS } from './settings.mjs';
 
 const BINDING_NAME = '__agyPromptEnhancerInvoke';
@@ -145,6 +146,18 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
 
   let disposed = false;
   let settings = bootConfig.initialSettings || {};
+  const MSG = bootConfig.messages || {};
+  const pageLocale = () => {
+    const s = String(settings.locale || 'auto').toLowerCase();
+    if (s === 'zh' || s === 'en') return s;
+    return /^en\b/i.test(String(navigator.language || '')) ? 'en' : 'zh';
+  };
+  const tr = (source, vars) => {
+    let out = pageLocale() === 'en' ? (MSG[source] || source) : source;
+    if (vars) out = String(out).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+    return out;
+  };
+  const styleText = (obj, key) => (pageLocale() === 'en' && obj && obj[key + 'En'] ? obj[key + 'En'] : (obj ? obj[key] : ''));
   let workspaceInfo = bootConfig.initialWorkspace || { workspaceLabel: '自动感知', hasWorkspace: false };
   let hostEl = null;
   let menuEl = null;
@@ -552,7 +565,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
   const triggerEnhance = async (styleOverride = '') => {
     const ib = findMainComposerBox();
     if (!ib) {
-      showToast('未找到当前对话输入框', true);
+      showToast(tr('未找到当前对话输入框'), true);
       return;
     }
 
@@ -564,7 +577,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       activeRequestId = '';
       lastRenderSig = '';
       syncButton(true);
-      showToast('已取消指令增强');
+      showToast(tr('已取消指令增强'));
       return;
     }
 
@@ -613,7 +626,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       lastRenderSig = '';
       syncButton(true);
       if (!res?.aborted) {
-        showToast(res?.error || '指令增强失败', true);
+        showToast(res?.error || tr('指令增强失败'), true);
       }
       return;
     }
@@ -632,14 +645,14 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       };
       const fileCount = res.context?.matchedFiles?.length || 0;
       const wsBadge = res.context?.hasWorkspace
-        ? `已结合「${res.context.workspaceLabel}」${fileCount ? ` (${fileCount} 个关联文件)` : ''}`
-        : '已完成结构化增强';
+        ? tr('已结合「{ws}」', { ws: res.context.workspaceLabel }) + (fileCount ? tr(' ({n} 个关联文件)', { n: fileCount }) : '')
+        : tr('已完成结构化增强');
       const parts = [res.fallbackNotice || wsBadge];
       if (String(res.context?.workspaceSource || '').startsWith('recent')) {
-        parts.push('工作区由最近会话推测');
+        parts.push(tr('工作区由最近会话推测'));
       }
-      if (attachmentCount) parts.push(`已保留 ${attachmentCount} 个附件`);
-      parts.push(res.fallbackNotice ? '可直接发送' : '可直接发送或点 ↩ 还原');
+      if (attachmentCount) parts.push(tr('已保留 {n} 个附件', { n: attachmentCount }));
+      parts.push(res.fallbackNotice ? tr('可直接发送') : tr('可直接发送或点 ↩ 还原'));
       showToast(parts.join(' · '));
     } else {
       // 写入被拦下时保留原文，让 ↩ 仍然可用
@@ -648,12 +661,12 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       }
       try { await navigator.clipboard?.writeText(res.enhancedPrompt); } catch {}
       const message = wr.issue === 'unknown_structure'
-        ? `检测到 ${wr.unknownCount || 1} 个未识别的输入框元素（可能是附件），已复制增强结果，未改动输入框`
+        ? tr('检测到 {n} 个未识别的输入框元素（可能是附件），已复制增强结果，未改动输入框', { n: wr.unknownCount || 1 })
         : wr.issue === 'structural_damage'
-          ? '写入可能影响附件，已复制增强结果，可按 ↩ 恢复原始草稿'
+          ? tr('写入可能影响附件，已复制增强结果，可按 ↩ 恢复原始草稿')
           : wr.issue === 'interleaved'
-            ? `正文与 ${attachmentCount || 1} 个附件交错，已复制增强结果（附件未被改动，请手动替换文字）`
-            : '写入输入框失败，增强后指令已复制到剪贴板';
+            ? tr('正文与 {n} 个附件交错，已复制增强结果（附件未被改动，请手动替换文字）', { n: attachmentCount || 1 })
+            : tr('写入输入框失败，增强后指令已复制到剪贴板');
       showToast(message, true);
     }
 
@@ -670,7 +683,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     await replaceEditorText(ib, prevRaw);
     lastRenderSig = '';
     syncButton(true);
-    showToast('↩ 已恢复增强前的原始草稿');
+    showToast(tr('↩ 已恢复增强前的原始草稿'));
   };
 
   const renderMenu = () => {
@@ -698,10 +711,10 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     const styleRows = (stylesCatalog || []).map(s => `
       <button type="button" class="item ${s.id === curStyle ? 'active' : ''}" data-style="${esc(s.id)}">
         <div class="row-top">
-          <span class="name">${esc(s.label)}</span>
-          ${s.id === curStyle ? '<span class="check">✓</span>' : `<span class="run-now" data-run-style="${esc(s.id)}">立即增强</span>`}
+          <span class="name">${esc(styleText(s, 'label'))}</span>
+          ${s.id === curStyle ? '<span class="check">✓</span>' : `<span class="run-now" data-run-style="${esc(s.id)}">${tr('立即增强')}</span>`}
         </div>
-        <div class="desc">${esc(s.desc)}</div>
+        <div class="desc">${esc(styleText(s, 'desc'))}</div>
       </button>
     `).join('');
 
@@ -762,14 +775,14 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       </style>
       <div class="pop">
         <div class="hdr">
-          <span class="ws" title="自动结合当前工作区结构与关联文件">📂 ${esc(wsLabel)}</span>
+          <span class="ws" title="${tr('自动结合当前工作区结构与关联文件')}">📂 ${esc(wsLabel)}</span>
           <span class="kbd">Alt+E</span>
         </div>
         <div>${styleRows}</div>
         <div class="ftr">
           <label class="toggle">
             <input type="checkbox" id="ws-chk" ${wsActive ? 'checked' : ''}/>
-            <span>自动结合当前工作区上下文</span>
+            <span>${tr('自动结合当前工作区上下文')}</span>
           </label>
         </div>
       </div>
@@ -789,7 +802,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
           void invokeSidecar({ action: 'updateSettings', patch: { style: chosen } });
           closeMenu();
           syncButton(true);
-          showToast(`已切换增强风格：${stylesCatalog.find(x => x.id === chosen)?.label || chosen}`);
+          showToast(tr('已切换增强风格：{style}', { style: styleText(stylesCatalog.find(x => x.id === chosen), 'label') || chosen }));
         }
       };
     }
@@ -868,8 +881,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     lastRenderSig = sig;
 
     const titleText = isEnhancing
-      ? '正在结合当前工作区增强指令…（点击取消）'
-      : `WorkBuddy 同款提示词增强（当前风格：${curStyleObj.label} · 快捷键 Alt+E）\n自动结合当前工作区目录树、关联文件路径与对话上下文原地润色`;
+      ? tr('正在结合当前工作区增强指令…（点击取消）')
+      : tr('WorkBuddy 同款提示词增强（当前风格：{style} · 快捷键 Alt+E）', { style: styleText(curStyleObj, 'label') }) + String.fromCharCode(10) + tr('自动结合当前工作区目录树、关联文件路径与对话上下文原地润色');
 
     hostEl.shadowRoot.innerHTML = `
       <style>
@@ -939,13 +952,13 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
         }
       </style>
       <div class="bar">
-        ${showUndo ? `<button type="button" class="undo-btn" title="恢复增强前的原始输入草稿">↩ 还原</button>` : ''}
+        ${showUndo ? `<button type="button" class="undo-btn" title="${tr('恢复增强前的原始输入草稿')}">↩ ${tr('还原')}</button>` : ''}
         <div class="grp">
           <button type="button" class="main-btn" title="${esc(titleText)}">
             <span class="spark">${isEnhancing ? '✦' : '✨'}</span>
-            ${!iconOnly ? `<span>${isEnhancing ? '增强中…' : '增强'}</span>` : ''}
+            ${!iconOnly ? `<span>${isEnhancing ? tr('增强中…') : tr('增强')}</span>` : ''}
           </button>
-          ${!isEnhancing ? `<button type="button" class="caret-btn" title="切换增强风格与工作区感知开关 (${esc(curStyleObj.shortLabel)})">▾</button>` : ''}
+          ${!isEnhancing ? `<button type="button" class="caret-btn" title="${tr('切换增强风格与工作区感知开关 ({style})', { style: esc(styleText(curStyleObj, 'shortLabel')) })}">▾</button>` : ''}
         </div>
       </div>
     `;
@@ -1053,7 +1066,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       }
       lastRenderSig = '';
       syncButton(true);
-      showToast(ok ? '✓ 已填入主对话输入框' : '未写入输入框：存在未识别元素或结构异常', !ok);
+      showToast(ok ? tr('✓ 已填入主对话输入框') : tr('未写入输入框：存在未识别元素或结构异常'), !ok);
       return { ok, issue: wr.issue || '' };
     },
     resolveInvoke(replyId, data) {
@@ -1310,6 +1323,7 @@ export function startPromptEnhancerInjector({
         runtimeGlobal: RUNTIME_GLOBAL,
         initialSettings: curSettings,
         stylesCatalog: STYLE_PRESETS,
+        messages: PAGE_EN,
       };
       const installExpr = `(${pageInstallPromptEnhancerRuntime.toString()})(${JSON.stringify(bootPayload)})`;
       await evaluateInPage(entry, installExpr, 6000);
