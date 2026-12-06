@@ -339,6 +339,28 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
   };
 
+  /** 附件芯片上可读的文件名，供模型知道"用户附了什么"，但不把文件名当正文改写。 */
+  const readAttachmentNames = editor => {
+    if (!editor) return [];
+    const names = [];
+    for (const n of collectDecorators(editor)) {
+      const raw =
+        n.getAttribute('data-filename') ||
+        n.getAttribute('data-file-name') ||
+        n.getAttribute('aria-label') ||
+        n.getAttribute('title') ||
+        n.textContent ||
+        '';
+      const name = String(raw)
+        .replace(/^[^\w\u4e00-\u9fa5]+/u, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      if (name && !names.includes(name)) names.push(name);
+    }
+    return names.slice(0, 10);
+  };
+
   const readEditorText = ib => {
     const editor = findEditorEl(ib);
     if (!editor) return '';
@@ -496,7 +518,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
 
     const rawDraft = readEditorText(ib);
     const editorNow = findEditorEl(ib);
-    const attachmentCount = editorNow ? collectDecorators(editorNow).length : 0;
+    const attachments = readAttachmentNames(editorNow);
+    const attachmentCount = attachments.length;
     if (!rawDraft) {
       showToast(
         attachmentCount
@@ -522,6 +545,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       action: 'enhance',
       requestId: reqId,
       rawPrompt: rawDraft,
+      attachments,
       convId,
       workspaceHint,
       styleOverride,

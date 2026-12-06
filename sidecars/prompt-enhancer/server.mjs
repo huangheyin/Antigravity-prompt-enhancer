@@ -32,7 +32,7 @@ const inflight = new Map(); // requestId -> AbortController
 const stats = { total: 0, success: 0, lastEngine: '', lastDurationMs: 0, lastError: '' };
 let injectorStatus = { cdpState: 'initializing', cdpError: '', attachedPages: 0, activePage: {} };
 
-async function runEnhance({ rawPrompt, convId = '', workspaceHint = '', explicitWorkspace = '', styleOverride = '', requestId = '' }) {
+async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceHint = '', explicitWorkspace = '', styleOverride = '', requestId = '' }) {
   const ctrl = new AbortController();
   const rid = requestId || `http_${Date.now().toString(36)}`;
   inflight.set(rid, ctrl);
@@ -40,6 +40,7 @@ async function runEnhance({ rawPrompt, convId = '', workspaceHint = '', explicit
   try {
     const res = await enhancePrompt({
       rawPrompt,
+      attachments: Array.isArray(attachments) ? attachments : [],
       convId: convId || injectorStatus.activePage?.convId || '',
       workspaceHint: workspaceHint || injectorStatus.activePage?.workspaceHint || '',
       explicitWorkspace,
@@ -83,6 +84,7 @@ async function handlePageInvoke(payload) {
     if (action === 'enhance') {
       data = await runEnhance({
         rawPrompt: payload.rawPrompt,
+        attachments: payload.attachments,
         convId: payload.convId,
         workspaceHint: payload.workspaceHint,
         styleOverride: payload.styleOverride,
@@ -237,6 +239,7 @@ const routes = {
   },
   'POST /api/enhance': async body => runEnhance({
     rawPrompt: String(body?.prompt || ''),
+    attachments: Array.isArray(body?.attachments) ? body.attachments : [],
     convId: String(body?.convId || ''),
     workspaceHint: String(body?.workspaceHint || ''),
     explicitWorkspace: String(body?.workspace || ''),

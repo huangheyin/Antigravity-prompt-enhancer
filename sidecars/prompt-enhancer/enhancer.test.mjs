@@ -220,6 +220,24 @@ test('extractRunError reports the upstream failure instead of a fake timeout', (
   }
 });
 
+test('payload builder embeds attachments as explicit context, not as body text', () => {
+  const ctx = { hasWorkspace: false, recentTurns: [] };
+  const plain = buildPromptEnhancerPayload({ rawBody: '加个重试', style: 'balanced', ctx });
+  assert.ok(!plain.userMessage.includes('附带的'), 'no attachment block when none provided');
+
+  const withAttach = buildPromptEnhancerPayload({
+    rawBody: '按这份规格补上传进度',
+    style: 'balanced',
+    ctx,
+    attachments: ['spec.md'],
+  });
+  assert.match(withAttach.userMessage, /用户在输入框里附带的文件/);
+  assert.match(withAttach.userMessage, /- spec\.md/);
+  assert.match(withAttach.userMessage, /「附带的 <文件名>」/);
+  assert.ok(withAttach.userMessage.indexOf('附带的文件') < withAttach.userMessage.indexOf('<raw_draft>'));
+  assert.match(withAttach.systemPrompt, /用户随输入框附带的文件只能以「附带的 <文件名>」形式提及/);
+});
+
 test('page runtime and panel html are syntactically valid when serialized', () => {
   const src = `(${pageInstallPromptEnhancerRuntime.toString()})`;
   assert.doesNotThrow(() => new Function(`return ${src};`));

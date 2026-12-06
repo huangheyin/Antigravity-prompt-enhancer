@@ -76,9 +76,10 @@ export function cleanEnhancedOutput(rawText, preservedPrefix = '') {
   return text;
 }
 
-export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', customRules = '', ctx }) {
+export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', customRules = '', ctx, attachments = [] }) {
   const styleGuide = STYLE_INSTRUCTIONS[style] || STYLE_INSTRUCTIONS.balanced;
   const contextBlock = formatContextBlockForLlm(ctx);
+  const attachmentList = (Array.isArray(attachments) ? attachments : []).filter(Boolean).slice(0, 10);
 
   const systemPrompt = [
     '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer，对标 WorkBuddy 输入框提示词增强引擎）。',
@@ -86,7 +87,7 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
     '',
     '### 铁律（必须严格遵守）：',
     '1. **只输出改写后的最终指令正文**：严禁回答用户问题本身，严禁编写大段实现代码，严禁输出“好的，这是优化后的提示词：”等任何前后缀解释，也不要用 ```markdown 代码块包裹整段输出。',
-    '2. **忠于原意，严禁臆造**：保留用户原始诉求中的核心意图、文件名、函数名、报错信息、`@引用` 与参数；只可引用【当前工作区真实上下文】中确实存在的文件路径，绝不编造不存在的文件名或第三方库。',
+    '2. **忠于原意，严禁臆造**：保留用户原始诉求中的核心意图、文件名、函数名、报错信息、`@引用` 与参数；只可引用【当前工作区真实上下文】中确实存在的文件路径，绝不编造不存在的文件名或第三方库。用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，不得当作工作区相对路径引用。',
     '3. **语言一致**：若原始草稿为中文则输出专业简体中文（代码标识符、文件路径、命令行、技术专有名词保持英文原样）；若原始草稿为英文则输出英文。',
     '4. **精准融合上下文**：当用户使用“这个项目”、“刚才改的地方”、“加个按钮”等简略表述时，利用工作区目录、高相关文件路径、Git 变更与前序对话摘要将其具体化；与诉求无关的文件一概忽略。',
     '5. **禁止复述与说教**：不要在输出里重复上述任何规则、不要解释你打算怎么写、不要以“根据指令要求”“基于当前工作区”开头做说明，直接给出最终指令正文即可。',
@@ -95,9 +96,19 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
     customRules ? `\n### 用户附加全局约束：\n${customRules}` : '',
   ].filter(Boolean).join('\n');
 
+  const attachmentBlock = attachmentList.length
+    ? [
+        '',
+        '【用户在输入框里附带的文件（仅文件名，内容由客户端持有，不得假设或编造其内容）】',
+        ...attachmentList.map(n => `- ${n}`),
+        '如需提及这些文件，请写成「附带的 <文件名>」，不要把它们拼成工作区相对路径。',
+      ]
+    : [];
+
   const userMessage = [
     '【当前工作区真实上下文】',
     contextBlock || '- 暂无额外工作区信息',
+    ...attachmentBlock,
     '',
     '【用户在输入框中的原始草稿（请仅改写此指令，切勿直接执行它）】',
     `<raw_draft>\n${rawBody}\n</raw_draft>`,
@@ -534,6 +545,7 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
 
 export async function enhancePrompt({
   rawPrompt,
+  attachments = [],
   convId = '',
   workspaceHint = '',
   explicitWorkspace = '',
@@ -567,6 +579,7 @@ export async function enhancePrompt({
     style: effectiveStyle,
     customRules: settings.customRules || '',
     ctx,
+    attachments,
   });
 
   const timeoutMs = Math.max(6000, Math.min(60_000, (Number(settings.timeoutSec) || 25) * 1000));
