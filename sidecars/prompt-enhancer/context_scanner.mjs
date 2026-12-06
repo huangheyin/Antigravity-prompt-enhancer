@@ -805,6 +805,26 @@ export function matchRelevantFiles(allFiles, rawPrompt, gitDirtyFiles = [], maxH
   return scored.slice(0, maxHits).map(x => x.file);
 }
 
+/**
+ * 新版客户端 URL 不再暴露当前会话 ID，导致“参考最近几轮对话”恒为空。
+ * 退一步：列出该项目下的会话，由调用方挑第一个真正有消息的作为上下文代理。
+ */
+export async function listProjectConversationIds({ projectId = '', limit = 6, timeoutMs = 1500 } = {}) {
+  const pid = String(projectId || '').trim();
+  if (!pid) return [];
+  const res = await callConvService('ListConversations', { pageSize: 20, includeArchived: false }, timeoutMs);
+  const list = Array.isArray(res?.conversations) ? res.conversations : [];
+  const out = [];
+  for (const c of list) {
+    const cid = String(c?.id || '').trim();
+    if (!cid) continue;
+    if (String(c?.metadata?.projectId || '').trim() !== pid) continue;
+    out.push(cid);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export async function collectEnhancementContext({
   rawPrompt = '',
   convId = '',
@@ -816,9 +836,24 @@ export async function collectEnhancementContext({
   allowRecentFallback = false,
   productRoots = getProductRoots(),
 } = {}) {
-  const recentTurns = includeRecentTurns && convId
-    ? readRecentConversationTurns(convId, 4, productRoots)
+  let turnsConvId = String(convId || '').trim();
+  let turnsSource = turnsConvId ? 'active' : 'none';
+  let recentTurns = includeRecentTurns && turnsConvId
+    ? readRecentConversationTurns(turnsConvId, 4, productRoots)
     : [];
+  if (includeRecentTurns && !recentTurns.length && projectId) {
+    for (const candidate of await listProjectConversationIds({ projectId })) {
+      if (candidate === turnsConvId) continue;
+      const turns = readRecentConversationTurns(candidate, 4, productRoots);
+      if (turns.length) {
+        recentTurns = turns;
+        turnsConvId = candidate;
+        turnsSource = 'project_recent';
+        break;
+      }
+    }
+  }
+
 
   if (!includeWorkspaceContext) {
     return {
@@ -832,6 +867,7 @@ export async function collectEnhancementContext({
       gitDirtyFiles: [],
       projectRules: '',
       recentTurns,
+      recentTurnsSource: turnsSource,
       totalIndexedFiles: 0,
     };
   }
@@ -857,6 +893,7 @@ export async function collectEnhancementContext({
       gitDirtyFiles: [],
       projectRules: '',
       recentTurns,
+      recentTurnsSource: turnsSource,
       totalIndexedFiles: 0,
     };
   }
@@ -876,6 +913,7 @@ export async function collectEnhancementContext({
     gitDirtyFiles,
     projectRules: idx.projectRules,
     recentTurns,
+    recentTurnsSource: turnsSource,
     totalIndexedFiles: idx.allFiles.length,
   };
 }

@@ -22,6 +22,7 @@ import {
   cleanEnhancedOutput,
   enhancePrompt,
   enhanceViaLocalTemplate,
+  probeExternalApi,
   parseAvailableModels,
 } from './llm_enhancer.mjs';
 import { createSettingsStore, maskApiKey, sanitizeSettings } from './settings.mjs';
@@ -268,6 +269,54 @@ test('workspace resolution prefers the selected project and never borrows anothe
     assert.equal(nothing.workspacePath, '');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('probeExternalApi reports latency on success and maps auth failures', async () => {
+  const { createServer } = await import('node:http');
+  let mode = 'ok';
+  const srv = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (mode === 'auth') {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'invalid api key' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'pong' } }] }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  const settings = sanitizeSettings({
+    apiProvider: 'custom',
+    apiProtocol: 'openai',
+    apiBaseUrl: `http://127.0.0.1:${port}/v1`,
+    apiModel: 'mock-model',
+  });
+
+  try {
+    const okRes = await probeExternalApi({ settings, apiKey: 'sk-test' });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.reply, 'pong');
+    assert.ok(okRes.latencyMs >= 0);
+
+    mode = 'auth';
+    const badRes = await probeExternalApi({ settings, apiKey: 'sk-test' });
+    assert.equal(badRes.ok, false);
+    assert.match(badRes.error, /invalid api key/);
+    assert.match(badRes.error, /401/);
+
+    const noKey = await probeExternalApi({
+      settings: sanitizeSettings({ apiProvider: 'custom', apiProtocol: 'openai', apiBaseUrl: 'https://api.deepseek.com/v1', apiModel: 'deepseek-chat' }),
+      apiKey: '',
+    });
+    assert.equal(noKey.ok, false);
+    assert.match(noKey.error, /尚未填写 API Key/);
+  } finally {
+    srv.close();
   }
 });
 

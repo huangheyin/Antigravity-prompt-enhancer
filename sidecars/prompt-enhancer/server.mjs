@@ -5,13 +5,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startPromptEnhancerInjector } from './cdp_injector.mjs';
 import { collectEnhancementContext, ensureNoProxyLoopback, getProductRoots } from './context_scanner.mjs';
-import { enhancePrompt, getCachedBuiltinModels, listBuiltinModels } from './llm_enhancer.mjs';
+import { enhancePrompt, getCachedBuiltinModels, listBuiltinModels, probeExternalApi } from './llm_enhancer.mjs';
 import { API_PROVIDER_PRESETS, createSettingsStore, STYLE_PRESETS } from './settings.mjs';
 import { createPanelHtml } from './ui_panel.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '../..');
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 for (const stream of [process.stdout, process.stderr]) {
   stream?.on?.('error', err => { if (err?.code !== 'EPIPE') throw err; });
@@ -225,6 +225,11 @@ const routes = {
     return { ok: true, settings: store.getPublicSettings() };
   },
   'POST /api/models': async () => buildModelCatalog(await listBuiltinModels({ force: true })),
+  'POST /api/test-api': async () => {
+    const started = Date.now();
+    const res = await probeExternalApi({ settings: store.read(), apiKey: store.readApiKey() });
+    return { ...res, provider: store.read().apiProvider, totalMs: Date.now() - started };
+  },
   'GET /api/models': async () => buildModelCatalog(await listBuiltinModels()),
   'POST /api/context': async body => {
     const s = store.read();

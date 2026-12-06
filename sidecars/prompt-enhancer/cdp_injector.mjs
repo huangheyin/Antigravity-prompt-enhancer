@@ -350,6 +350,30 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
   };
 
+  // 第二道保险：即使某个附件节点没被上面的选择器识别，只要编辑器里出现"不是纯文本结构"的元素，
+  // 就拒绝整段替换（宁可复制到剪贴板，也不销毁用户的东西）。
+  const TEXTUAL_TAGS = new Set([
+    'P', 'DIV', 'SPAN', 'BR', 'STRONG', 'EM', 'B', 'I', 'U', 'S', 'DEL', 'INS', 'MARK', 'SMALL',
+    'SUB', 'SUP', 'CODE', 'PRE', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    'A', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH', 'HR', 'LABEL',
+  ]);
+
+  const findUnknownStructure = editor => {
+    if (!editor || editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') return [];
+    const decorators = collectDecorators(editor);
+    const hits = [];
+    for (const el of Array.from(editor.querySelectorAll('*'))) {
+      if (TEXTUAL_TAGS.has(el.tagName)) continue;
+      if (el.namespaceURI === 'http://www.w3.org/2000/svg') continue;
+      if (decorators.some(d => d === el || d.contains(el))) continue;
+      if (el.closest('pre, code')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 24 || r.height < 12) continue; // 视觉上不占位的装饰元素忽略
+      hits.push(el);
+    }
+    return hits.filter(n => !hits.some(o => o !== n && o.contains(n)));
+  };
+
   /** 附件芯片上可读的文件名，供模型知道"用户附了什么"，但不把文件名当正文改写。 */
   const readAttachmentNames = editor => {
     if (!editor) return [];
@@ -388,7 +412,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
 
   const replaceEditorText = async (ib, newText) => {
     const editor = findEditorEl(ib);
-    if (!editor) return false;
+    if (!editor) return { ok: false, issue: 'no_editor' };
     const target = String(newText ?? '');
 
     if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
@@ -399,15 +423,24 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       else editor.value = target;
       editor.dispatchEvent(new Event('input', { bubbles: true }));
       editor.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      return { ok: true };
     }
 
     editor.focus();
+    const beforeText = readEditorText(ib);
     // 有附件时只选中"最后一个附件之后的文本"，把附件节点保留下来；
     // 文字与附件交错（附件前面还有正文）时无法安全局部替换，交给调用方走剪贴板兜底。
     const decorators = collectDecorators(editor);
+    const beforeDecoratorCount = decorators.length;
     const tailAnchor = decorators.length ? decorators[decorators.length - 1] : null;
-    if (tailAnchor && textBeforeNode(editor, tailAnchor)) return false;
+
+    const unknown = findUnknownStructure(editor);
+    if (unknown.length) {
+      return { ok: false, issue: 'unknown_structure', unknownCount: unknown.length, beforeText };
+    }
+    if (tailAnchor && textBeforeNode(editor, tailAnchor)) {
+      return { ok: false, issue: 'interleaved', beforeText };
+    }
 
     const applySelection = () => {
       try {
@@ -460,11 +493,19 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       } catch {}
     }
 
-    // 附件必须仍然在编辑器里，否则视为写入失败（调用方会复制到剪贴板而不是丢内容）
-    if (tailAnchor && !editor.contains(tailAnchor)) return false;
+    // 附件必须仍然在编辑器里，否则视为写入失败（调用方会复制到剪贴板，并可回滚原文）
+    if (tailAnchor && !editor.contains(tailAnchor)) {
+      return { ok: false, issue: 'structural_damage', beforeText };
+    }
+    // 写入前后对比附件数量：即使 tailAnchor 还在，也不能少任何一个
+    if (collectDecorators(editor).length < beforeDecoratorCount) {
+      return { ok: false, issue: 'structural_damage', beforeText };
+    }
 
     // 清空场景下 execCommand('delete') 在 Lexical 里可能无效，不要谎报成功
-    if (target === '' && readEditorText(ib) !== '') return false;
+    if (target === '' && readEditorText(ib) !== '') {
+      return { ok: false, issue: 'empty_clear_failed', beforeText };
+    }
 
     // Move caret to end
     try {
@@ -475,7 +516,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       }
     } catch {}
 
-    return applied;
+    return { ok: applied, issue: applied ? '' : 'write_failed', beforeText };
   };
 
   const findMountAnchor = ib => {
@@ -582,8 +623,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
 
     const latestIb = findMainComposerBox() || ib;
-    const ok = await replaceEditorText(latestIb, res.enhancedPrompt);
-    if (ok) {
+    const wr = await replaceEditorText(latestIb, res.enhancedPrompt);
+    if (wr.ok) {
       undoSnapshot = {
         rawText: rawDraft,
         enhancedText: res.enhancedPrompt,
@@ -601,13 +642,19 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       parts.push(res.fallbackNotice ? '可直接发送' : '可直接发送或点 ↩ 还原');
       showToast(parts.join(' · '));
     } else {
+      // 写入被拦下时保留原文，让 ↩ 仍然可用
+      if (wr.beforeText) {
+        undoSnapshot = { rawText: wr.beforeText, enhancedText: res.enhancedPrompt, convId };
+      }
       try { await navigator.clipboard?.writeText(res.enhancedPrompt); } catch {}
-      showToast(
-        attachmentCount
-          ? `正文与 ${attachmentCount} 个附件交错，已复制增强结果（附件未被改动，请手动替换文字）`
-          : '写入输入框失败，增强后指令已复制到剪贴板',
-        true,
-      );
+      const message = wr.issue === 'unknown_structure'
+        ? `检测到 ${wr.unknownCount || 1} 个未识别的输入框元素（可能是附件），已复制增强结果，未改动输入框`
+        : wr.issue === 'structural_damage'
+          ? '写入可能影响附件，已复制增强结果，可按 ↩ 恢复原始草稿'
+          : wr.issue === 'interleaved'
+            ? `正文与 ${attachmentCount || 1} 个附件交错，已复制增强结果（附件未被改动，请手动替换文字）`
+            : '写入输入框失败，增强后指令已复制到剪贴板';
+      showToast(message, true);
     }
 
     lastRenderSig = '';
@@ -999,14 +1046,15 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       const ib = findMainComposerBox();
       if (!ib) return { ok: false, error: '未找到主对话输入框' };
       const prev = readEditorText(ib);
-      const ok = await replaceEditorText(ib, text);
+      const wr = await replaceEditorText(ib, text);
+      const ok = wr.ok;
       if (ok && prev && prev !== text) {
         undoSnapshot = { rawText: prev, enhancedText: text, convId: readConversationId() };
       }
       lastRenderSig = '';
       syncButton(true);
-      showToast('✓ 已填入主对话输入框');
-      return { ok };
+      showToast(ok ? '✓ 已填入主对话输入框' : '未写入输入框：存在未识别元素或结构异常', !ok);
+      return { ok, issue: wr.issue || '' };
     },
     resolveInvoke(replyId, data) {
       const cb = pendingCalls.get(replyId);
@@ -1018,6 +1066,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     // 仅供诊断/自动化测试：在真实编辑器上验证附件识别与写入策略
     __peDebug: {
       collectDecorators,
+      findUnknownStructure,
       readEditorText,
       editorTextWithoutDecorators,
       replaceEditorText,

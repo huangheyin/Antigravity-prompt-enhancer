@@ -218,6 +218,83 @@ export async function enhanceViaExternalApi({
   return text;
 }
 
+/**
+ * 面板「测试连接」：用最小请求验证 Base URL / 模型名 / Key 是否可用，返回耗时与可定位的错误。
+ */
+export async function probeExternalApi({ settings, apiKey = '', timeoutMs = 8000 } = {}) {
+  const startedAt = Date.now();
+  const protocol = settings?.apiProtocol || 'openai';
+  const baseUrl = String(settings?.apiBaseUrl || '').trim().replace(/\/+$/, '');
+  const model = String(settings?.apiModel || '').trim();
+  const took = () => Date.now() - startedAt;
+
+  if (!baseUrl || !model) return { ok: false, error: 'Base URL 或模型名称未配置', latencyMs: took() };
+  const keyOptional = settings?.apiProvider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
+  if (!apiKey && !keyOptional) return { ok: false, error: '尚未填写 API Key', latencyMs: took() };
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error('probe timeout')), timeoutMs);
+  try {
+    if (protocol === 'gemini') {
+      const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      let res;
+      try {
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'ping' }] }],
+            generationConfig: { temperature: 0, maxOutputTokens: 8 },
+          }),
+          signal: ctrl.signal,
+        });
+      } catch (err) {
+        return { ok: false, error: describeNetworkFailure(err, endpoint), latencyMs: took() };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const detail = data?.error?.message || `HTTP ${res.status}`;
+        return { ok: false, error: `${detail} (HTTP ${res.status})`, latencyMs: took() };
+      }
+      const reply = (data?.candidates?.[0]?.content?.parts || []).map(p => p?.text || '').join('').trim();
+      return { ok: true, latencyMs: took(), model, reply: reply.slice(0, 60) };
+    }
+
+    const chatUrl = /\/chat\/completions$/i.test(baseUrl) ? baseUrl : `${baseUrl}/chat/completions`;
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    let res;
+    try {
+      res = await fetch(chatUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_tokens: 8,
+          temperature: 0,
+          stream: false,
+        }),
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      return { ok: false, error: describeNetworkFailure(err, chatUrl), latencyMs: took() };
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data?.error?.message || `HTTP ${res.status}`;
+      const hint = res.status === 401 || res.status === 403 ? '（Key 无效或无权限）'
+        : res.status === 404 ? '（Base URL 或模型名可能不对）'
+        : res.status === 429 ? '（额度不足或限流）' : '';
+      return { ok: false, error: `${detail} (HTTP ${res.status})${hint}`, latencyMs: took() };
+    }
+    const reply = String(data?.choices?.[0]?.message?.content || '').trim();
+    return { ok: true, latencyMs: took(), model, reply: reply.slice(0, 60) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---------------- Engine 2: Zero-Key Antigravity Built-in Model (Ephemeral Conversation) ----------------
 
 export async function enhanceViaAntigravityBuiltin({
@@ -695,6 +772,7 @@ export async function enhancePrompt({
         matchedFiles: ctx.matchedFiles,
         gitDirtyFiles: ctx.gitDirtyFiles,
         recentTurnCount: ctx.recentTurns.length,
+        recentTurnsSource: ctx.recentTurnsSource || 'none',
       },
     };
   } catch (err) {

@@ -133,6 +133,7 @@ const PANEL_HTML = String.raw`<!doctype html>
       <div class="field"><div>API Key <span id="keyMask" class="hint"></span></div>
         <div style="display:flex;gap:6px"><input type="password" id="apiKey" placeholder="仅保存在本机插件数据目录（0600）"><button class="btn" id="saveKey">保存</button></div>
       </div>
+      <div class="btns" style="margin-top:6px"><button class="btn" id="testApi">🔌 测试连接</button><span id="testApiResult" class="hint"></span></div>
     </div>
     <div class="field"><div>超时（秒）</div><input type="number" min="6" max="60" data-k="timeoutSec"></div>
   </div>
@@ -399,6 +400,22 @@ const PANEL_HTML = String.raw`<!doctype html>
     api('/api/apikey', { apiKey: $('apiKey').value }).then(function (r) {
       $('apiKey').value = ''; if (r && r.settings) { state.settings = r.settings; render(); }
       toast('API Key 已保存到本机');
+    });
+  };
+  $('testApi').onclick = function () {
+    var btn = $('testApi'), out = $('testApiResult');
+    btn.disabled = true; btn.textContent = '测试中…';
+    out.textContent = ''; out.style.color = '';
+    api('/api/test-api', {}).then(function (r) {
+      btn.disabled = false; btn.textContent = '🔌 测试连接';
+      if (!r) { out.textContent = '无响应'; out.style.color = 'var(--warn)'; return; }
+      if (r.ok) {
+        out.textContent = '✓ 连接正常 · ' + r.latencyMs + 'ms · ' + (r.model || '') + (r.reply ? ' · ' + r.reply : '');
+        out.style.color = 'var(--ok)';
+      } else {
+        out.textContent = '✗ ' + (r.error || '连接失败') + (r.latencyMs ? ' · ' + r.latencyMs + 'ms' : '');
+        out.style.color = 'var(--warn)';
+      }
     });
   };
   $('saveRules').onclick = function () {
