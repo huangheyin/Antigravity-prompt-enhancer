@@ -10,7 +10,7 @@
 - 三种增强引擎：免 Key 的 Antigravity 内置模型（可实时切换模型）、自定义极速 API、0 延迟离线模板，失败自动降级
 - 零第三方依赖：后端仅用 Node.js 内置模块，前端为原生 HTML/CSS/JS
 
-**版本 1.1.0** · 变更记录见 [CHANGELOG](./CHANGELOG.md)
+**版本 1.2.0** · 变更记录见 [CHANGELOG](./CHANGELOG.md)
 
 已验证环境：Antigravity 2.38.0（Electron 44 / Chromium 152）/ Windows。
 
@@ -130,7 +130,7 @@ API 预设：DeepSeek、Gemini、硅基流动、OpenRouter、OpenAI 兼容反代
 ## 工作原理
 
 ```
-对话页 (https://127.0.0.1:<port>/c/<convId>)
+对话页 (https://127.0.0.1:<port>/?project=<projectId>)
     │  CDP (Runtime.addBinding)          ▲ 原地写回 contenteditable
     ▼                                    │
 Sidecar: cdp_injector.mjs ──► server.mjs ──► llm_enhancer.mjs
@@ -142,8 +142,8 @@ DevToolsActivePort ◄── 端口发现         内置模型 / 外部 API / �
 
 1. **端口发现**：读取 `DevToolsActivePort`（或 Linux 下 `/proc/*/cmdline`），`/json/list` 找到对话页，仅接管同源 loopback 页面。
 2. **注入**：把页面运行时函数序列化后经 `Runtime.evaluate` 注入，挂载 Shadow DOM 按钮；输入/路由变化由 650ms 轮询兜底重挂。
-3. **上下文采集**：会话 → 工作区解析（显式路径 → 会话摘要库 → 会话数据库 protobuf → 项目注册表 → 窗口标题 → 最近会话），再扫描目录树、技术栈、`AGENTS.md`/`GEMINI.md` 规范、`git status` 改动，用中英文关键词把草稿映射到真实文件。
-4. **增强**：拼装系统提示词与上下文块，走选定引擎；输出经清洗（去代码围栏、去「以下是增强后的提示词」前缀、补回斜杠前缀）后写回输入框。
+3. **上下文采集**：会话 → 工作区解析，顺序为 显式路径 → **URL 上的项目 ID** → 会话摘要库/会话数据库 protobuf → 项目注册表名称匹配 → 窗口标题匹配（「最近会话」兜底默认关闭，可在面板开启）；再扫描目录树、技术栈、`AGENTS.md`/`GEMINI.md` 规范、`git status` 改动，用中英文关键词把草稿映射到真实文件。
+4. **增强**：拼装系统提示词与上下文块（含输入框附件文件名），走选定引擎；输出经清洗（去代码围栏、去「以下是增强后的提示词」前缀、补回斜杠前缀）后写回输入框，**写入时保留附件与引用节点**。
 5. **临时会话**：内置通道用完即删，失败时尝试归档，避免污染会话列表。
 
 ## 配置与数据

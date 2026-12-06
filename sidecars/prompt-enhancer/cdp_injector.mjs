@@ -594,6 +594,9 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
         ? `已结合「${res.context.workspaceLabel}」${fileCount ? ` (${fileCount} 个关联文件)` : ''}`
         : '已完成结构化增强';
       const parts = [res.fallbackNotice || wsBadge];
+      if (String(res.context?.workspaceSource || '').startsWith('recent')) {
+        parts.push('工作区由最近会话推测');
+      }
       if (attachmentCount) parts.push(`已保留 ${attachmentCount} 个附件`);
       parts.push(res.fallbackNotice ? '可直接发送' : '可直接发送或点 ↩ 还原');
       showToast(parts.join(' · '));

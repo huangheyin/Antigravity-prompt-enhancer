@@ -1,7 +1,7 @@
 {
   "name": "agy-prompt-enhancer",
   "displayName": "AGY Prompt Enhancer · 指令增强",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "还原 WorkBuddy 原生对话框「✨ 一键指令增强」交互并内置 /enhance 斜杠技能：自动感知当前会话绑定的工作区目录树、技术栈、关联源码路径、Git 改动与最近对话上下文，在发送前将简短口语草稿原地改写为结构化高质量 Prompt（支持一键还原原文、Alt+E 快捷键、实时切换内置模型、免 Key 内置通道与自定义 API 双引擎）。",
   "logo": "assets/logo.svg",
   "license": "MIT",

@@ -551,7 +551,7 @@ export async function enhancePrompt({
   projectId = '',
   explicitWorkspace = '',
   styleOverride = '',
-  allowRecentFallback = false,
+  allowRecentFallback,
   settings,
   apiKey = '',
   signal,
@@ -574,7 +574,8 @@ export async function enhancePrompt({
     explicitWorkspace,
     includeWorkspaceContext: settings.includeWorkspaceContext !== false,
     includeRecentTurns: settings.includeRecentTurns !== false,
-    allowRecentFallback,
+    // 页面侧默认跟随设置项；CLI 显式传 true
+    allowRecentFallback: allowRecentFallback === undefined ? settings.recentFallback === true : Boolean(allowRecentFallback),
     productRoots,
   });
 

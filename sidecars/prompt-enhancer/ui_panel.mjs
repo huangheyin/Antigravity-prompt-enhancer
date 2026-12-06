@@ -99,6 +99,8 @@ const PANEL_HTML = String.raw`<!doctype html>
     <div class="row"><label>自动结合当前工作区上下文</label><label class="switch"><input type="checkbox" data-k="includeWorkspaceContext"><i></i></label></div>
     <div class="hint">目录树、技术栈、与草稿相关的真实文件路径、Git 未提交改动、AGENTS.md / GEMINI.md 规范摘要</div>
     <div class="row"><label>参考当前对话最近几轮内容</label><label class="switch"><input type="checkbox" data-k="includeRecentTurns"><i></i></label></div>
+    <div class="row"><label>无项目时借用最近会话上下文</label><label class="switch"><input type="checkbox" data-k="recentFallback"><i></i></label></div>
+    <div class="hint">关闭时，未归属任何项目的对话不会附带工作区信息（避免串到别的项目）；打开后会按最近一个会话推测工作区，仅供全局对话使用</div>
     <div class="row"><label>启用 Alt+E / Ctrl+Shift+E 快捷键</label><label class="switch"><input type="checkbox" data-k="shortcutEnabled"><i></i></label></div>
     <div class="row"><label>按钮仅显示图标</label><label class="switch"><input type="checkbox" id="iconOnly"><i></i></label></div>
   </div>

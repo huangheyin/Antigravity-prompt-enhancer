@@ -67,6 +67,10 @@ test('settings sanitize, mask and persistence', () => {
   assert.equal(sanitizeSettings({ builtinModel: 'bad id; rm -rf' }).builtinModel, 'flash_lite');
   assert.equal(sanitizeSettings({}).builtinModel, 'flash_lite');
 
+  // 跨项目保护默认关闭兜底，必须显式开启
+  assert.equal(sanitizeSettings({}).recentFallback, false);
+  assert.equal(sanitizeSettings({ recentFallback: true }).recentFallback, true);
+
   const dir = mkdtempSync(join(tmpdir(), 'agy-pe-data-'));
   try {
     const store = createSettingsStore({ dataDir: dir });

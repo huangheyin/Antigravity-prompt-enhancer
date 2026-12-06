@@ -94,6 +94,7 @@ export const DEFAULT_SETTINGS = {
   buttonLabelMode: 'icon_text', // 'icon_text' | 'icon_only'
   includeWorkspaceContext: true,
   includeRecentTurns: true,
+  recentFallback: false,
   style: 'balanced',
   engine: 'auto', // 'auto' | 'builtin' | 'api' | 'local'
   builtinModel: 'flash_lite', // 'flash_lite' | 'flash'
@@ -158,6 +159,7 @@ export function sanitizeSettings(raw = {}) {
     buttonLabelMode: validLabelModes.has(merged.buttonLabelMode) ? merged.buttonLabelMode : 'icon_text',
     includeWorkspaceContext: Boolean(merged.includeWorkspaceContext),
     includeRecentTurns: Boolean(merged.includeRecentTurns),
+    recentFallback: Boolean(merged.recentFallback),
     style: validStyles.has(merged.style) ? merged.style : 'balanced',
     engine: validEngines.has(merged.engine) ? merged.engine : 'auto',
     builtinModel: /^[a-zA-Z0-9._-]+$/.test(rawBuiltinModel) ? rawBuiltinModel : 'flash_lite',
