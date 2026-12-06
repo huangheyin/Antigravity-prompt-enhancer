@@ -276,12 +276,77 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     return ib.querySelector('[contenteditable="true"]') || ib.querySelector('textarea');
   };
 
+  // 附件、@引用、图片在编辑器里都是"非文本节点"（Lexical decorator / chip）。
+  // 整段替换会把它们删掉、只剩文件名文本，因此这里统一识别：读取时剔除，写入时保留。
+  const DECORATOR_CANDIDATE = [
+    '[data-lexical-decorator="true"]',
+    '[contenteditable="false"]',
+    'img',
+    'video',
+    'audio',
+    '[data-testid*="attachment" i]',
+    '[data-testid*="file-chip" i]',
+    '[data-testid*="mention" i]',
+    '[class*="attachment" i]',
+    '[class*="file-chip" i]',
+  ].join(',');
+
+  const looksLikeChip = n => {
+    if (n.matches('[data-lexical-decorator="true"], img, video, audio')) return true;
+    if (n.matches('[data-testid*="attachment" i], [data-testid*="file-chip" i], [data-testid*="mention" i], [class*="attachment" i], [class*="file-chip" i]')) return true;
+    if (n.getAttribute('contenteditable') === 'false') {
+      // 兜底：不可编辑、无块级子节点、文本短小的叶子才当作附件/引用芯片
+      if (n.querySelector('p, div, li, pre')) return false;
+      return String(n.textContent || '').trim().length <= 200;
+    }
+    return false;
+  };
+
+  const collectDecorators = root => {
+    if (!root || root.tagName === 'TEXTAREA' || root.tagName === 'INPUT') return [];
+    let all = [];
+    try {
+      all = Array.from(root.querySelectorAll(DECORATOR_CANDIDATE)).filter(looksLikeChip);
+    } catch {
+      return [];
+    }
+    // 去嵌套：只保留最外层，避免同一个附件被父子元素重复计数
+    return all.filter(n => !all.some(o => o !== n && o.contains(n)));
+  };
+
+  const editorTextWithoutDecorators = editor => {
+    const clone = editor.cloneNode(true);
+    for (const n of collectDecorators(clone)) n.remove();
+    for (const br of Array.from(clone.querySelectorAll('br'))) br.replaceWith('\n');
+    for (const block of Array.from(clone.querySelectorAll('p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,div'))) {
+      block.appendChild(document.createTextNode('\n'));
+    }
+    return String(clone.textContent || '')
+      .replace(/\u200B/g, '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  };
+
+  const textBeforeNode = (editor, anchor) => {
+    try {
+      const r = document.createRange();
+      r.setStart(editor, 0);
+      r.setEndBefore(anchor);
+      return String(r.cloneContents().textContent || '').replace(/\u200B/g, '').trim();
+    } catch {
+      return '';
+    }
+  };
+
   const readEditorText = ib => {
     const editor = findEditorEl(ib);
     if (!editor) return '';
     if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
       return String(editor.value || '').trim();
     }
+    // 带附件时"剔除附件再取文本"，避免文件名被当成正文送去改写；无附件时保持原 innerText 行为
+    if (collectDecorators(editor).length) return editorTextWithoutDecorators(editor);
     const raw = String(editor.innerText ?? editor.textContent ?? '')
       .replace(/\u200B/g, '')
       .replace(/\r\n/g, '\n');
@@ -305,15 +370,29 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
 
     editor.focus();
-    // Select entire contents of contenteditable (Lexical / ProseMirror safe)
-    try {
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(editor);
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-      document.execCommand('selectAll', false, null);
-    } catch {}
+    // 有附件时只选中"最后一个附件之后的文本"，把附件节点保留下来；
+    // 文字与附件交错（附件前面还有正文）时无法安全局部替换，交给调用方走剪贴板兜底。
+    const decorators = collectDecorators(editor);
+    const tailAnchor = decorators.length ? decorators[decorators.length - 1] : null;
+    if (tailAnchor && textBeforeNode(editor, tailAnchor)) return false;
+
+    const applySelection = () => {
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        if (tailAnchor) {
+          range.setStartAfter(tailAnchor);
+          range.setEnd(editor, editor.childNodes.length);
+        } else {
+          range.selectNodeContents(editor);
+        }
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        if (!tailAnchor) document.execCommand('selectAll', false, null);
+      } catch {}
+    };
+
+    applySelection();
 
     await new Promise(r => setTimeout(r, 25));
 
@@ -335,15 +414,10 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       }
     } catch {}
 
-    // Strategy 2: Fallback to execCommand('insertText') after full selection
+    // Strategy 2: Fallback to execCommand('insertText') after selection
     if (!applied) {
       try {
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        document.execCommand('selectAll', false, null);
+        applySelection();
         if (target === '') {
           document.execCommand('delete', false, null);
         } else {
@@ -352,6 +426,12 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
         applied = true;
       } catch {}
     }
+
+    // 附件必须仍然在编辑器里，否则视为写入失败（调用方会复制到剪贴板而不是丢内容）
+    if (tailAnchor && !editor.contains(tailAnchor)) return false;
+
+    // 清空场景下 execCommand('delete') 在 Lexical 里可能无效，不要谎报成功
+    if (target === '' && readEditorText(ib) !== '') return false;
 
     // Move caret to end
     try {
@@ -415,8 +495,15 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
 
     const rawDraft = readEditorText(ib);
+    const editorNow = findEditorEl(ib);
+    const attachmentCount = editorNow ? collectDecorators(editorNow).length : 0;
     if (!rawDraft) {
-      showToast('请先在输入框写下简短想法，再点击 ✨ 一键增强', true);
+      showToast(
+        attachmentCount
+          ? `已附加 ${attachmentCount} 个文件，但还没有写具体需求`
+          : '请先在输入框写下简短想法，再点击 ✨ 一键增强',
+        true,
+      );
       findEditorEl(ib)?.focus();
       return;
     }
@@ -469,10 +556,18 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       const wsBadge = res.context?.hasWorkspace
         ? `已结合「${res.context.workspaceLabel}」${fileCount ? ` (${fileCount} 个关联文件)` : ''}`
         : '已完成结构化增强';
-      showToast(res.fallbackNotice || `${wsBadge} · 可直接发送或点 ↩ 还原`);
+      const parts = [res.fallbackNotice || wsBadge];
+      if (attachmentCount) parts.push(`已保留 ${attachmentCount} 个附件`);
+      parts.push(res.fallbackNotice ? '可直接发送' : '可直接发送或点 ↩ 还原');
+      showToast(parts.join(' · '));
     } else {
       try { await navigator.clipboard?.writeText(res.enhancedPrompt); } catch {}
-      showToast('写入输入框失败，增强后指令已复制到剪贴板', true);
+      showToast(
+        attachmentCount
+          ? `正文与 ${attachmentCount} 个附件交错，已复制增强结果（附件未被改动，请手动替换文字）`
+          : '写入输入框失败，增强后指令已复制到剪贴板',
+        true,
+      );
     }
 
     lastRenderSig = '';
@@ -878,6 +973,16 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
         pendingCalls.delete(replyId);
         cb(data);
       }
+    },
+    // 仅供诊断/自动化测试：在真实编辑器上验证附件识别与写入策略
+    __peDebug: {
+      collectDecorators,
+      readEditorText,
+      editorTextWithoutDecorators,
+      replaceEditorText,
+      findMainComposerBox,
+      findEditorEl,
+      textBeforeNode,
     },
     notify(msg, isError = false) {
       showToast(msg, isError);
