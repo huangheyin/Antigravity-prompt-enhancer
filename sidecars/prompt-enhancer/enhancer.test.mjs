@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { pageInstallPromptEnhancerRuntime } from './cdp_injector.mjs';
@@ -14,6 +15,7 @@ import {
   formatContextBlockForLlm,
   matchRelevantFiles,
   parsePbFields,
+  resolveWorkspaceForSession,
 } from './context_scanner.mjs';
 import {
   buildPromptEnhancerPayload,
@@ -236,6 +238,33 @@ test('payload builder embeds attachments as explicit context, not as body text',
   assert.match(withAttach.userMessage, /「附带的 <文件名>」/);
   assert.ok(withAttach.userMessage.indexOf('附带的文件') < withAttach.userMessage.indexOf('<raw_draft>'));
   assert.match(withAttach.systemPrompt, /用户随输入框附带的文件只能以「附带的 <文件名>」形式提及/);
+});
+
+test('workspace resolution prefers the selected project and never borrows another project', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-pe-proj-'));
+  const ws = join(root, '插件');
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(join(root, 'projects'), { recursive: true });
+  writeFileSync(join(root, 'projects', 'p1.json'), JSON.stringify({
+    id: 'p1',
+    name: '插件',
+    projectResources: { resources: [{ folderUri: pathToFileURL(ws).href }] },
+    settings: {},
+    isWorkspaceOnly: false,
+  }));
+
+  try {
+    const byProject = await resolveWorkspaceForSession({ projectId: 'p1', productRoots: [root] });
+    assert.equal(byProject.source, 'project_id');
+    assert.equal(resolve(byProject.workspacePath), resolve(ws));
+
+    // 拿不到任何身份信息时不得猜测最近会话（历史上正是它把别的项目串进来）
+    const nothing = await resolveWorkspaceForSession({ productRoots: [root] });
+    assert.equal(nothing.source, 'none');
+    assert.equal(nothing.workspacePath, '');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('page runtime and panel html are syntactically valid when serialized', () => {

@@ -95,6 +95,8 @@ async function main() {
       convId,
       explicitWorkspace: workspace,
       styleOverride: typeof args.style === 'string' ? args.style : '',
+      // CLI 场景没有页面可选择项目，允许退回最近会话，避免完全丢上下文
+      allowRecentFallback: true,
       settings,
       apiKey: store.readApiKey(),
       productRoots,

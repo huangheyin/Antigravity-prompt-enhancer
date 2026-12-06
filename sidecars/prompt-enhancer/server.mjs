@@ -32,7 +32,7 @@ const inflight = new Map(); // requestId -> AbortController
 const stats = { total: 0, success: 0, lastEngine: '', lastDurationMs: 0, lastError: '' };
 let injectorStatus = { cdpState: 'initializing', cdpError: '', attachedPages: 0, activePage: {} };
 
-async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceHint = '', explicitWorkspace = '', styleOverride = '', requestId = '' }) {
+async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceHint = '', projectId = '', explicitWorkspace = '', styleOverride = '', requestId = '' }) {
   const ctrl = new AbortController();
   const rid = requestId || `http_${Date.now().toString(36)}`;
   inflight.set(rid, ctrl);
@@ -43,6 +43,7 @@ async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceH
       attachments: Array.isArray(attachments) ? attachments : [],
       convId: convId || injectorStatus.activePage?.convId || '',
       workspaceHint: workspaceHint || injectorStatus.activePage?.workspaceHint || '',
+      projectId: projectId || injectorStatus.activePage?.projectId || '',
       explicitWorkspace,
       styleOverride,
       settings: store.read(),
@@ -87,6 +88,7 @@ async function handlePageInvoke(payload) {
         attachments: payload.attachments,
         convId: payload.convId,
         workspaceHint: payload.workspaceHint,
+        projectId: payload.projectId,
         styleOverride: payload.styleOverride,
         requestId: payload.requestId,
       });
@@ -230,6 +232,7 @@ const routes = {
       rawPrompt: String(body?.prompt || ''),
       convId: String(body?.convId || injectorStatus.activePage?.convId || ''),
       workspaceHint: String(body?.workspaceHint || injectorStatus.activePage?.workspaceHint || ''),
+      projectId: String(body?.projectId || injectorStatus.activePage?.projectId || ''),
       explicitWorkspace: String(body?.workspace || ''),
       includeWorkspaceContext: s.includeWorkspaceContext !== false,
       includeRecentTurns: s.includeRecentTurns !== false,
@@ -242,6 +245,7 @@ const routes = {
     attachments: Array.isArray(body?.attachments) ? body.attachments : [],
     convId: String(body?.convId || ''),
     workspaceHint: String(body?.workspaceHint || ''),
+    projectId: String(body?.projectId || ''),
     explicitWorkspace: String(body?.workspace || ''),
     styleOverride: String(body?.style || ''),
   }),

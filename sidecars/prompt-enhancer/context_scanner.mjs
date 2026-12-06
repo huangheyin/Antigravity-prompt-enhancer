@@ -501,8 +501,10 @@ async function callConvService(method, body = {}, timeoutMs = 2500) {
 export async function resolveWorkspaceForSession({
   convId = '',
   workspaceHint = '',
+  projectId = '',
   explicitWorkspace = '',
   productRoots = getProductRoots(),
+  allowRecentFallback = false,
 } = {}) {
   if (explicitWorkspace && existsSync(explicitWorkspace)) {
     const resolved = resolve(explicitWorkspace);
@@ -512,6 +514,15 @@ export async function resolveWorkspaceForSession({
   const { byId, list } = loadProjectsMap(productRoots);
   const cid = String(convId || '').trim();
 
+  // 0. 当前选中的项目（客户端 URL ?project=<id>）最权威：它就是用户眼前这个项目
+  const pid = String(projectId || '').trim();
+  if (pid && byId.has(pid) && byId.get(pid).folderPaths?.[0]) {
+    const fp = byId.get(pid).folderPaths[0];
+    if (existsSync(fp)) {
+      return { workspacePath: fp, workspaceLabel: basename(fp), source: 'project_id' };
+    }
+  }
+
   // 1. Resolve from active conversation DB / summaries
   if (cid) {
     const fromDb = readConvWorkspaceFromLocalDb(cid, byId, productRoots);
@@ -519,9 +530,9 @@ export async function resolveWorkspaceForSession({
       return { workspacePath: fromDb, workspaceLabel: basename(fromDb), source: 'conversation_db' };
     }
     const official = await callConvService('GetConversation', { conversationId: cid }, 2000);
-    const pid = String(official?.conversation?.metadata?.projectId || official?.metadata?.projectId || '').trim();
-    if (pid && byId.has(pid) && byId.get(pid).folderPaths[0]) {
-      const fp = byId.get(pid).folderPaths[0];
+    const convPid = String(official?.conversation?.metadata?.projectId || official?.metadata?.projectId || '').trim();
+    if (convPid && byId.has(convPid) && byId.get(convPid).folderPaths[0]) {
+      const fp = byId.get(convPid).folderPaths[0];
       return { workspacePath: fp, workspaceLabel: basename(fp), source: 'conversation_service' };
     }
   }
@@ -542,19 +553,22 @@ export async function resolveWorkspaceForSession({
     }
   }
 
-  // 3. Fallback: check most recent non-archived conversation with a valid workspace
-  const recent = await callConvService('ListConversations', { pageSize: 8, includeArchived: false }, 2000);
-  const convs = Array.isArray(recent?.conversations) ? recent.conversations : [];
-  for (const c of convs) {
-    const pid = String(c?.metadata?.projectId || '').trim();
-    if (pid && byId.has(pid) && byId.get(pid).folderPaths[0]) {
-      const fp = byId.get(pid).folderPaths[0];
-      return { workspacePath: fp, workspaceLabel: basename(fp), source: 'recent_conversation' };
-    }
-    if (c?.id) {
-      const fp = readConvWorkspaceFromLocalDb(c.id, byId, productRoots);
-      if (fp) {
-        return { workspacePath: fp, workspaceLabel: basename(fp), source: 'recent_db' };
+  // 3. Fallback: most recent non-archived conversation. This is a guess — it silently borrows
+  // another project's workspace, so it is opt-in (CLI) and never used for UI-triggered enhances.
+  if (allowRecentFallback) {
+    const recent = await callConvService('ListConversations', { pageSize: 8, includeArchived: false }, 2000);
+    const convs = Array.isArray(recent?.conversations) ? recent.conversations : [];
+    for (const c of convs) {
+      const rpid = String(c?.metadata?.projectId || '').trim();
+      if (rpid && byId.has(rpid) && byId.get(rpid).folderPaths[0]) {
+        const fp = byId.get(rpid).folderPaths[0];
+        return { workspacePath: fp, workspaceLabel: basename(fp), source: 'recent_conversation' };
+      }
+      if (c?.id) {
+        const fp = readConvWorkspaceFromLocalDb(c.id, byId, productRoots);
+        if (fp) {
+          return { workspacePath: fp, workspaceLabel: basename(fp), source: 'recent_db' };
+        }
       }
     }
   }
@@ -795,9 +809,11 @@ export async function collectEnhancementContext({
   rawPrompt = '',
   convId = '',
   workspaceHint = '',
+  projectId = '',
   explicitWorkspace = '',
   includeWorkspaceContext = true,
   includeRecentTurns = true,
+  allowRecentFallback = false,
   productRoots = getProductRoots(),
 } = {}) {
   const recentTurns = includeRecentTurns && convId
@@ -823,8 +839,10 @@ export async function collectEnhancementContext({
   const ws = await resolveWorkspaceForSession({
     convId,
     workspaceHint,
+    projectId,
     explicitWorkspace,
     productRoots,
+    allowRecentFallback,
   });
 
   if (!ws.workspacePath || !existsSync(ws.workspacePath)) {

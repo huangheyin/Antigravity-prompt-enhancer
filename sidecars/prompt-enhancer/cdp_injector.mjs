@@ -261,6 +261,17 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     return '';
   };
 
+  /** 当前选中的项目 ID：新版客户端把它放在 URL 上（?project=<uuid>），比窗口标题可靠。 */
+  const readProjectId = () => {
+    try {
+      const q = new URLSearchParams(location.search);
+      const pid = String(q.get('project') || q.get('projectId') || '').trim();
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pid) ? pid : '';
+    } catch {
+      return '';
+    }
+  };
+
   const findMainComposerBox = () => {
     const nonMain = '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
     for (const ib of document.querySelectorAll('[data-testid="agent-input-box"]')) {
@@ -540,6 +551,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
 
     const convId = readConversationId();
     const workspaceHint = readWorkspaceHint();
+    const projectId = readProjectId();
 
     const res = await invokeSidecar({
       action: 'enhance',
@@ -548,6 +560,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       attachments,
       convId,
       workspaceHint,
+      projectId,
       styleOverride,
     });
 
@@ -968,6 +981,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       return {
         convId: readConversationId(),
         workspaceHint: readWorkspaceHint(),
+        projectId: readProjectId(),
         hasComposer: Boolean(findMainComposerBox()),
       };
     },
