@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureNoProxyLoopback, loopbackHttpJson } from './context_scanner.mjs';
-import { PAGE_EN } from './i18n.mjs';
+import { ERROR_EN, ERROR_ZH, PAGE_EN } from './i18n.mjs';
 import { STYLE_PRESETS } from './settings.mjs';
 
 const BINDING_NAME = '__agyPromptEnhancerInvoke';
@@ -155,6 +155,15 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
   const tr = (source, vars) => {
     let out = pageLocale() === 'en' ? (MSG[source] || source) : source;
     if (vars) out = String(out).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+    return out;
+  };
+  const ERR_TABLE = bootConfig.errorMessages || {};
+  const trErr = (code, params, fallback) => {
+    const table = pageLocale() === 'en' ? ERR_TABLE.en : ERR_TABLE.zh;
+    const tpl = code && table ? table[code] : '';
+    if (!tpl) return fallback || '';
+    let out = String(tpl).replace(/\{(\w+)\}/g, (_, k) => (params && params[k] != null ? String(params[k]) : ''));
+    if (params?.hintCode && table[params.hintCode]) out += ' ' + table[params.hintCode];
     return out;
   };
   const styleText = (obj, key) => (pageLocale() === 'en' && obj && obj[key + 'En'] ? obj[key + 'En'] : (obj ? obj[key] : ''));
@@ -626,7 +635,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       lastRenderSig = '';
       syncButton(true);
       if (!res?.aborted) {
-        showToast(res?.error || tr('指令增强失败'), true);
+        showToast(res?.errorCode ? trErr(res.errorCode, res.errorParams, res.error) : (res?.error || tr('指令增强失败')), true);
       }
       return;
     }
@@ -647,12 +656,13 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       const wsBadge = res.context?.hasWorkspace
         ? tr('已结合「{ws}」', { ws: res.context.workspaceLabel }) + (fileCount ? tr(' ({n} 个关联文件)', { n: fileCount }) : '')
         : tr('已完成结构化增强');
-      const parts = [res.fallbackNotice || wsBadge];
+      const notice = res.fallbackCode ? trErr(res.fallbackCode, res.fallbackParams, res.fallbackNotice) : res.fallbackNotice;
+      const parts = [notice || wsBadge];
       if (String(res.context?.workspaceSource || '').startsWith('recent')) {
         parts.push(tr('工作区由最近会话推测'));
       }
       if (attachmentCount) parts.push(tr('已保留 {n} 个附件', { n: attachmentCount }));
-      parts.push(res.fallbackNotice ? tr('可直接发送') : tr('可直接发送或点 ↩ 还原'));
+      parts.push(notice ? tr('可直接发送') : tr('可直接发送或点 ↩ 还原'));
       showToast(parts.join(' · '));
     } else {
       // 写入被拦下时保留原文，让 ↩ 仍然可用
@@ -1324,6 +1334,7 @@ export function startPromptEnhancerInjector({
         initialSettings: curSettings,
         stylesCatalog: STYLE_PRESETS,
         messages: PAGE_EN,
+        errorMessages: { zh: ERROR_ZH, en: ERROR_EN },
       };
       const installExpr = `(${pageInstallPromptEnhancerRuntime.toString()})(${JSON.stringify(bootPayload)})`;
       await evaluateInPage(entry, installExpr, 6000);

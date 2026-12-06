@@ -306,15 +306,19 @@ test('probeExternalApi reports latency on success and maps auth failures', async
     mode = 'auth';
     const badRes = await probeExternalApi({ settings, apiKey: 'sk-test' });
     assert.equal(badRes.ok, false);
+    assert.equal(badRes.errorCode, 'API_HTTP_ERROR');
+    assert.equal(badRes.errorParams.hintCode, 'API_HINT_AUTH');
     assert.match(badRes.error, /invalid api key/);
     assert.match(badRes.error, /401/);
+    assert.match(badRes.error, /Key 无效或无权限/);
 
     const noKey = await probeExternalApi({
       settings: sanitizeSettings({ apiProvider: 'custom', apiProtocol: 'openai', apiBaseUrl: 'https://api.deepseek.com/v1', apiModel: 'deepseek-chat' }),
       apiKey: '',
     });
     assert.equal(noKey.ok, false);
-    assert.match(noKey.error, /尚未填写 API Key/);
+    assert.equal(noKey.errorCode, 'NO_API_KEY');
+    assert.match(noKey.error, /API Key/);
   } finally {
     srv.close();
   }
@@ -356,6 +360,42 @@ test('i18n: English panel renders without leftover Chinese', async () => {
     .filter(s => s !== '中文');
   assert.deepEqual(leftover, [], 'leftover Chinese in EN panel:\n' + leftover.join('\n'));
   assert.match(en, /<html lang="en">/);
+});
+
+test('i18n: engine errors carry codes and render in both locales', async () => {
+  const { ERROR_ZH, ERROR_EN, errorText } = await import('./i18n.mjs');
+  assert.deepEqual(Object.keys(ERROR_ZH).sort(), Object.keys(ERROR_EN).sort(), 'error tables must have identical keys');
+
+  assert.match(errorText('NO_API_KEY', {}, 'zh'), /尚未填写外部 API Key/);
+  assert.match(errorText('NO_API_KEY', {}, 'en'), /No API key yet/);
+  assert.equal(
+    errorText('NET_REFUSED', { url: 'http://x/v1' }, 'en'),
+    'Connection refused — service not running or wrong port (http://x/v1)',
+  );
+  assert.equal(errorText('API_HTTP_ERROR', { detail: 'bad key', status: 401, url: 'u' }, 'en'), 'bad key (HTTP 401 · u)');
+  const hintParams = { detail: 'bad key', status: 401, url: 'u', hintCode: 'API_HINT_AUTH' };
+  assert.match(errorText('API_HTTP_ERROR', hintParams, 'zh'), /Key 无效或无权限/);
+  assert.match(errorText('API_HTTP_ERROR', hintParams, 'en'), /invalid or unauthorized key/);
+  assert.equal(errorText('FALLBACK_TO_LOCAL', {}, 'en'), 'Using the offline workspace enhancer');
+  assert.equal(errorText('FALLBACK_TO_BUILTIN', {}, 'en'), 'External API unavailable — using the built-in model');
+  assert.ok(Object.values(ERROR_EN).every(v => !/[\u4e00-\u9fa5]/.test(v)), 'English error table must not contain Chinese');
+  assert.equal(errorText('NOPE', {}, 'en', 'fallback'), 'fallback');
+
+  // 展示层必须同时接上错误码，code 才不会在英文界面里回退成中文原文
+  const { createPanelHtml } = await import('./ui_panel.mjs');
+  const { readFileSync } = await import('node:fs');
+  const panelHtml = createPanelHtml({ locale: 'en' });
+  const injectorSrc = readFileSync(new URL('./cdp_injector.mjs', import.meta.url), 'utf8');
+  assert.match(panelHtml, /function E\(code, params, fallback\)/);
+  assert.match(panelHtml, /params\.hintCode/);
+  assert.match(panelHtml, /r\.fallbackCode \? E\(/);
+  assert.match(injectorSrc, /errorMessages: \{ zh: ERROR_ZH, en: ERROR_EN \}/);
+  assert.match(injectorSrc, /params\?\.hintCode/);
+  assert.match(injectorSrc, /res\.fallbackCode \? trErr\(/);
+
+  const empty = await enhancePrompt({ rawPrompt: '   ', settings: sanitizeSettings({}), productRoots: [] });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.errorCode, 'EMPTY_DRAFT');
 });
 
 test('page runtime and panel html are syntactically valid when serialized', () => {

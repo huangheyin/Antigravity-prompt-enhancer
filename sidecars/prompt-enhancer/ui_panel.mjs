@@ -1,7 +1,7 @@
 // Sidecar side-pane UI. Kept as String.raw so the inline script can use backslash escapes freely.
 // NOTE: never use backticks or "${" inside the HTML/script below.
 // 静态文案写成双花括号 t 标记（见下），由 createPanelHtml() 按语言替换；动态文案走脚本里的 T()。
-import { PANEL_EN, translateMarkers } from './i18n.mjs';
+import { ERROR_EN, ERROR_ZH, PANEL_EN, translateMarkers } from './i18n.mjs';
 
 const PANEL_HTML = String.raw`<!doctype html>
 <html lang="__PE_HTML_LANG__">
@@ -175,6 +175,7 @@ const PANEL_HTML = String.raw`<!doctype html>
   var token = qs.get('token') || '';
   var LOCALE = "__PE_LOCALE__";
   var EN = __PE_I18N__;
+  var ERR = __PE_ERR_I18N__;
   var state = null;
   var lastOutput = '';
   var $ = function (id) { return document.getElementById(id); };
@@ -182,6 +183,15 @@ const PANEL_HTML = String.raw`<!doctype html>
   function T(source, vars) {
     var out = (LOCALE === 'en' && EN && EN[source]) ? EN[source] : source;
     if (vars) out = String(out).replace(/\{(\w+)\}/g, function (_, k) { return vars[k] == null ? '' : String(vars[k]); });
+    return out;
+  }
+
+  function E(code, params, fallback) {
+    var table = LOCALE === 'en' ? (ERR && ERR.en) : (ERR && ERR.zh);
+    var tpl = code && table ? table[code] : '';
+    if (!tpl) return fallback || '';
+    var out = String(tpl).replace(/\{(\w+)\}/g, function (_, k) { return params && params[k] != null ? String(params[k]) : ''; });
+    if (params && params.hintCode && table[params.hintCode]) out += ' ' + table[params.hintCode];
     return out;
   }
 
@@ -432,7 +442,7 @@ const PANEL_HTML = String.raw`<!doctype html>
         out.textContent = T('✓ 连接正常 · {ms}ms', { ms: r.latencyMs }) + (r.model ? ' · ' + r.model : '') + (r.reply ? ' · ' + r.reply : '');
         out.style.color = 'var(--ok)';
       } else {
-        out.textContent = T('✗ {err}', { err: (r.error || T('连接失败')) }) + (r.latencyMs ? ' · ' + r.latencyMs + 'ms' : '');
+        out.textContent = T('✗ {err}', { err: (r.errorCode ? E(r.errorCode, r.errorParams, r.error) : r.error) || T('连接失败') }) + (r.latencyMs ? ' · ' + r.latencyMs + 'ms' : '');
         out.style.color = 'var(--warn)';
       }
     });
@@ -455,12 +465,12 @@ const PANEL_HTML = String.raw`<!doctype html>
     api('/api/enhance', { prompt: draft, workspace: $('wsOverride').value.trim() }).then(function (r) {
       btn.disabled = false; btn.textContent = '✨ ' + T('增强');
       if (!r || !r.ok) {
-        toast((r && r.error) || T('增强失败'));
+        toast(r && r.errorCode ? E(r.errorCode, r.errorParams, r.error) : ((r && r.error) || T('增强失败')));
         if (r && r.modelRejected) loadModels(true);
         return;
       }
       showOutput(r.enhancedPrompt); renderContext(r.context);
-      toast((r.fallbackNotice || T('完成 · {engine} · {ms}ms', { engine: r.engineUsed, ms: r.durationMs })));
+      toast(r && r.fallbackCode ? E(r.fallbackCode, r.fallbackParams, r.fallbackNotice) : ((r && r.fallbackNotice) || T('完成 · {engine} · {ms}ms', { engine: r.engineUsed, ms: r.durationMs })));
       load(); loadHistory();
     });
   };
@@ -496,5 +506,6 @@ export function createPanelHtml({ locale = 'zh' } = {}) {
   return translateMarkers(PANEL_HTML, locale)
     .split('__PE_HTML_LANG__').join(lang)
     .split('__PE_LOCALE__').join(locale === 'en' ? 'en' : 'zh')
-    .split('__PE_I18N__').join(JSON.stringify(locale === 'en' ? PANEL_EN : {}));
+    .split('__PE_I18N__').join(JSON.stringify(locale === 'en' ? PANEL_EN : {}))
+    .split('__PE_ERR_I18N__').join(JSON.stringify({ zh: ERROR_ZH, en: ERROR_EN }));
 }

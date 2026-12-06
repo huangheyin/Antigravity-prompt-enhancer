@@ -1,3 +1,4 @@
+import { errorText } from './i18n.mjs';
 import {
   collectEnhancementContext,
   extractLatestAssistantReply,
@@ -125,17 +126,30 @@ function redactUrl(u) {
   return String(u || '').replace(/([?&]key=)[^&]*/gi, '$1***');
 }
 
-/** Turn a bare "fetch failed" into an actionable message without leaking the key. */
-function describeNetworkFailure(err, url) {
+/** 网络失败分类：返回稳定的 code + params，由展示层按语言渲染。 */
+function classifyNetworkFailure(err, url) {
   const name = String(err?.name || '');
   const msg = String(err?.message || '');
-  const where = redactUrl(url);
-  if (name === 'AbortError' || /aborted|timeout/i.test(msg)) return `API 请求超时或被取消（${where}）`;
-  if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return `无法解析 API 域名，请检查 Base URL（${where}）`;
-  if (/ECONNREFUSED/i.test(msg)) return `API 端口拒绝连接，服务未启动或端口写错（${where}）`;
-  if (/certificate|SSL|TLS/i.test(msg)) return `TLS 握手失败，可能是证书或代理问题（${where}）`;
-  if (/proxy|tunnel|CONNECT/i.test(msg)) return `代理连接失败，本地代理可能不可用（${where}）`;
-  return `无法连接 API，网络不可达或 Base URL 有误（${where}）：${msg || 'fetch failed'}`;
+  const params = { url: redactUrl(url), detail: msg || 'fetch failed' };
+  if (name === 'AbortError' || /aborted|timeout/i.test(msg)) return { code: 'NET_TIMEOUT', params };
+  if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return { code: 'NET_DNS', params };
+  if (/ECONNREFUSED/i.test(msg)) return { code: 'NET_REFUSED', params };
+  if (/certificate|SSL|TLS/i.test(msg)) return { code: 'NET_TLS', params };
+  if (/proxy|tunnel|CONNECT/i.test(msg)) return { code: 'NET_PROXY', params };
+  return { code: 'NET_UNREACHABLE', params };
+}
+
+/** 构造带 code 的错误：message 仍是中文，便于日志与旧调用方；展示层可用 code 重新渲染。 */
+function networkFailureError(err, url) {
+  const n = classifyNetworkFailure(err, url);
+  return apiError(n.code, n.params);
+}
+
+function apiError(code, params = {}) {
+  const err = new Error(errorText(code, params, 'zh'));
+  err.code = code;
+  err.params = params;
+  return err;
 }
 
 export async function enhanceViaExternalApi({
@@ -149,10 +163,10 @@ export async function enhanceViaExternalApi({
   const baseUrl = String(settings.apiBaseUrl || '').trim().replace(/\/+$/, '');
   const model = String(settings.apiModel || '').trim();
   if (!baseUrl || !model) {
-    throw new Error('外部 API 的 Base URL 或模型名称未配置');
+    throw apiError('API_URL_MODEL_MISSING');
   }
   if (!apiKey && settings.apiProvider !== 'ollama' && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl)) {
-    throw new Error('尚未填写外部 API Key，请在右侧「指令增强」面板配置或切换为内置模型');
+    throw apiError('NO_API_KEY');
   }
 
   if (protocol === 'gemini') {
@@ -170,15 +184,15 @@ export async function enhanceViaExternalApi({
         signal,
       });
     } catch (err) {
-      throw new Error(describeNetworkFailure(err, endpoint));
+      throw networkFailureError(err, endpoint);
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data?.error?.message || `Gemini API 请求失败 (HTTP ${res.status})`);
+      throw apiError('GEMINI_HTTP_ERROR', { detail: data?.error?.message || 'HTTP ' + res.status, status: res.status, url: redactUrl(endpoint) });
     }
     const parts = data?.candidates?.[0]?.content?.parts || [];
     const text = parts.map(p => p?.text || '').join('').trim();
-    if (!text) throw new Error('Gemini API 返回内容为空');
+    if (!text) throw apiError('GEMINI_EMPTY');
     return text;
   }
 
@@ -206,15 +220,15 @@ export async function enhanceViaExternalApi({
     });
   } catch (err) {
     // 裸的 "fetch failed" 对用户没有信息量，补上地址与可能原因
-    throw new Error(describeNetworkFailure(err, chatUrl));
+    throw networkFailureError(err, chatUrl);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const detail = data?.error?.message || data?.message || `API 请求失败 (HTTP ${res.status})`;
-    throw new Error(`${detail} (HTTP ${res.status} · ${chatUrl})`);
+    throw apiError('API_HTTP_ERROR', { detail, status: res.status, url: chatUrl });
   }
   const text = String(data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new Error(`外部 API 返回内容为空 (${chatUrl})`);
+  if (!text) throw apiError('API_EMPTY', { url: chatUrl });
   return text;
 }
 
@@ -228,9 +242,13 @@ export async function probeExternalApi({ settings, apiKey = '', timeoutMs = 8000
   const model = String(settings?.apiModel || '').trim();
   const took = () => Date.now() - startedAt;
 
-  if (!baseUrl || !model) return { ok: false, error: 'Base URL 或模型名称未配置', latencyMs: took() };
+  if (!baseUrl || !model) {
+    return { ok: false, error: errorText('API_URL_MODEL_MISSING', {}, 'zh'), errorCode: 'API_URL_MODEL_MISSING', latencyMs: took() };
+  }
   const keyOptional = settings?.apiProvider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(baseUrl);
-  if (!apiKey && !keyOptional) return { ok: false, error: '尚未填写 API Key', latencyMs: took() };
+  if (!apiKey && !keyOptional) {
+    return { ok: false, error: errorText('NO_API_KEY', {}, 'zh'), errorCode: 'NO_API_KEY', latencyMs: took() };
+  }
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error('probe timeout')), timeoutMs);
@@ -249,12 +267,14 @@ export async function probeExternalApi({ settings, apiKey = '', timeoutMs = 8000
           signal: ctrl.signal,
         });
       } catch (err) {
-        return { ok: false, error: describeNetworkFailure(err, endpoint), latencyMs: took() };
+        const n = classifyNetworkFailure(err, endpoint);
+        return { ok: false, error: errorText(n.code, n.params, 'zh'), errorCode: n.code, errorParams: n.params, latencyMs: took() };
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const detail = data?.error?.message || `HTTP ${res.status}`;
-        return { ok: false, error: `${detail} (HTTP ${res.status})`, latencyMs: took() };
+        const detail = data?.error?.message || 'HTTP ' + res.status;
+        const ep = { detail, status: res.status, url: redactUrl(endpoint) };
+        return { ok: false, error: errorText('GEMINI_HTTP_ERROR', ep, 'zh'), errorCode: 'GEMINI_HTTP_ERROR', errorParams: ep, latencyMs: took() };
       }
       const reply = (data?.candidates?.[0]?.content?.parts || []).map(p => p?.text || '').join('').trim();
       return { ok: true, latencyMs: took(), model, reply: reply.slice(0, 60) };
@@ -278,15 +298,17 @@ export async function probeExternalApi({ settings, apiKey = '', timeoutMs = 8000
         signal: ctrl.signal,
       });
     } catch (err) {
-      return { ok: false, error: describeNetworkFailure(err, chatUrl), latencyMs: took() };
+      const n = classifyNetworkFailure(err, chatUrl);
+      return { ok: false, error: errorText(n.code, n.params, 'zh'), errorCode: n.code, errorParams: n.params, latencyMs: took() };
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const detail = data?.error?.message || `HTTP ${res.status}`;
-      const hint = res.status === 401 || res.status === 403 ? '（Key 无效或无权限）'
-        : res.status === 404 ? '（Base URL 或模型名可能不对）'
-        : res.status === 429 ? '（额度不足或限流）' : '';
-      return { ok: false, error: `${detail} (HTTP ${res.status})${hint}`, latencyMs: took() };
+      const detail = data?.error?.message || 'HTTP ' + res.status;
+      const hintCode = res.status === 401 || res.status === 403 ? 'API_HINT_AUTH'
+        : res.status === 404 ? 'API_HINT_URL'
+        : res.status === 429 ? 'API_HINT_QUOTA' : '';
+      const ep = { detail, status: res.status, url: chatUrl, hintCode };
+      return { ok: false, error: errorText('API_HTTP_ERROR', ep, 'zh'), errorCode: 'API_HTTP_ERROR', errorParams: ep, latencyMs: took() };
     }
     const reply = String(data?.choices?.[0]?.message?.content || '').trim();
     return { ok: true, latencyMs: took(), model, reply: reply.slice(0, 60) };
@@ -308,7 +330,7 @@ export async function enhanceViaAntigravityBuiltin({
   const addr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!addr || !csrf) {
-    throw new Error('未检测到 Antigravity 本地服务凭据 (ANTIGRAVITY_LS_ADDRESS)');
+    throw apiError('BUILTIN_NO_CREDENTIALS');
   }
 
   const baseUrl = `http://${addr}/product.v1.ConversationService`;
@@ -367,22 +389,22 @@ export async function enhanceViaAntigravityBuiltin({
     if (!createRes.ok || !tempConvId) {
       const raw = String(createRes.data?.message || '');
       if (/unknown model/i.test(raw)) {
-        const err = new Error(`内置模型 "${builtinModel}" 在当前 Antigravity 版本不可用，请在侧边面板「内置模型」中刷新列表后重新选择`);
+        const err = apiError('UNKNOWN_MODEL', { model: builtinModel });
         err.code = 'UNKNOWN_MODEL';
         // The server just told us the catalog drifted — drop the cache so the panel re-reads it.
         modelCatalogCache = { ...modelCatalogCache, at: 0 };
         throw err;
       }
-      throw new Error(raw || `创建内置增强会话失败 (HTTP ${createRes.status})`);
+      throw apiError('BUILTIN_CREATE_FAILED', { detail: raw || 'HTTP ' + createRes.status });
     }
 
     const deadline = Date.now() + timeoutMs;
     let seenRunning = conv?.state?.runState === 'RUN_STATE_RUNNING';
 
     while (Date.now() < deadline) {
-      if (signal?.aborted) throw new Error('已取消增强请求');
+      if (signal?.aborted) throw apiError('ENHANCE_CANCELED');
       await new Promise(r => setTimeout(r, 380));
-      if (signal?.aborted) throw new Error('已取消增强请求');
+      if (signal?.aborted) throw apiError('ENHANCE_CANCELED');
 
       const stRes = await loopbackHttpJson(`${baseUrl}/GetConversation`, {
         method: 'POST',
@@ -415,11 +437,11 @@ export async function enhanceViaAntigravityBuiltin({
     // (quota / rate limit). Report the real reason instead of blaming a timeout.
     const runError = extractRunError(tempConvId, productRoots);
     if (runError) {
-      const err = new Error(runError);
+      const err = apiError('BUILTIN_RUN_FAILED', { detail: runError });
       err.code = 'BUILTIN_RUN_FAILED';
       throw err;
     }
-    throw new Error('内置模型增强响应超时');
+    throw apiError('BUILTIN_TIMEOUT');
   } finally {
     await cleanup();
   }
@@ -637,7 +659,7 @@ export async function enhancePrompt({
   const startedAt = Date.now();
   const cleanRaw = String(rawPrompt || '').trim();
   if (!cleanRaw) {
-    return { ok: false, error: '输入框草稿为空，请先输入简要诉求再点击增强' };
+    return { ok: false, error: errorText('EMPTY_DRAFT', {}, 'zh'), errorCode: 'EMPTY_DRAFT' };
   }
 
   const { prefix, body } = splitLeadingSlashCommand(cleanRaw);
@@ -666,13 +688,14 @@ export async function enhancePrompt({
 
   const timeoutMs = Math.max(6000, Math.min(60_000, (Number(settings.timeoutSec) || 25) * 1000));
   const timeoutCtrl = new AbortController();
-  const timer = setTimeout(() => timeoutCtrl.abort(new Error('增强请求超时')), timeoutMs);
-  const onParentAbort = () => timeoutCtrl.abort(new Error('已取消增强'));
+  const timer = setTimeout(() => timeoutCtrl.abort(apiError('ENHANCE_TIMEOUT')), timeoutMs);
+  const onParentAbort = () => timeoutCtrl.abort(apiError('ENHANCE_CANCELED'));
   signal?.addEventListener?.('abort', onParentAbort, { once: true });
 
   let enhancedRaw = '';
   let engineUsed = '';
   let fallbackNotice = '';
+  let fallbackCode = '';
 
   try {
     const mode = settings.engine || 'auto';
@@ -735,7 +758,10 @@ export async function enhancePrompt({
           });
           engineUsed = `builtin:${settings.builtinModel || 'flash_lite'}`;
           // 外部 API 被跳过/失败时要说清楚，否则用户会以为自己的 Key 生效了
-          if (errors.length) fallbackNotice = `外部 API 不可用，已改用内置模型（${errors[0]}）`;
+          if (errors.length) {
+            fallbackNotice = `外部 API 不可用，已改用内置模型（${errors[0]}）`;
+            fallbackCode = 'FALLBACK_TO_BUILTIN';
+          }
         } catch (err) {
           if (signal?.aborted) throw err;
           errors.push(`内置模型: ${err.message}`);
@@ -746,13 +772,14 @@ export async function enhancePrompt({
         engineUsed = 'local-fallback';
         if (errors.length) {
           fallbackNotice = `已自动切换离线工作区增强（${errors[0]}）`;
+          fallbackCode = 'FALLBACK_TO_LOCAL';
         }
       }
     }
 
     const enhancedPrompt = cleanEnhancedOutput(enhancedRaw, prefix);
     if (!enhancedPrompt) {
-      return { ok: false, error: '生成的增强提示词为空' };
+      return { ok: false, error: errorText('EMPTY_RESULT', {}, 'zh'), errorCode: 'EMPTY_RESULT' };
     }
 
     return {
@@ -762,6 +789,7 @@ export async function enhancePrompt({
       style: effectiveStyle,
       engineUsed,
       fallbackNotice,
+      fallbackCode,
       durationMs: Date.now() - startedAt,
       context: {
         hasWorkspace: ctx.hasWorkspace,
@@ -778,7 +806,9 @@ export async function enhancePrompt({
   } catch (err) {
     return {
       ok: false,
-      error: err?.message || '指令增强失败',
+      error: err?.message || errorText('ENHANCE_FAILED', {}, 'zh'),
+      errorCode: err?.code || 'ENHANCE_FAILED',
+      errorParams: err?.params || {},
       aborted: Boolean(signal?.aborted),
       modelRejected: err?.code === 'UNKNOWN_MODEL',
     };

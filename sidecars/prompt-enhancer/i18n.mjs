@@ -177,6 +177,86 @@ export const PAGE_EN = {
   '已切换增强风格：{style}': 'Style switched: {style}',
 };
 
+/** 引擎与网络层错误：以 code + params 形式返回，由展示层按语言渲染。 */
+export const ERROR_ZH = {
+  NO_API_KEY: '尚未填写外部 API Key，请在右侧「指令增强」面板配置或切换为内置模型',
+  API_URL_MODEL_MISSING: '外部 API 的 Base URL 或模型名称未配置',
+  API_HTTP_ERROR: '{detail} (HTTP {status} · {url})',
+  API_EMPTY: '外部 API 返回内容为空（{url}）',
+  GEMINI_HTTP_ERROR: '{detail} (HTTP {status} · {url})',
+  GEMINI_EMPTY: 'Gemini API 返回内容为空',
+  NET_TIMEOUT: 'API 请求超时或被取消（{url}）',
+  NET_DNS: '无法解析 API 域名，请检查 Base URL（{url}）',
+  NET_REFUSED: 'API 端口拒绝连接，服务未启动或端口写错（{url}）',
+  NET_TLS: 'TLS 握手失败，可能是证书或代理问题（{url}）',
+  NET_PROXY: '代理连接失败，本地代理可能不可用（{url}）',
+  NET_UNREACHABLE: '无法连接 API，网络不可达或 Base URL 有误（{url}）：{detail}',
+  BUILTIN_NO_CREDENTIALS: '未检测到 Antigravity 本地服务凭据 (ANTIGRAVITY_LS_ADDRESS)',
+  UNKNOWN_MODEL: '内置模型 "{model}" 在当前 Antigravity 版本不可用，请在侧边面板「内置模型」中刷新列表后重新选择',
+  BUILTIN_CREATE_FAILED: '创建内置增强会话失败（{detail}）',
+  BUILTIN_TIMEOUT: '内置模型增强响应超时',
+  BUILTIN_RUN_FAILED: '{detail}',
+  ENHANCE_TIMEOUT: '增强请求超时',
+  ENHANCE_CANCELED: '已取消增强',
+  EMPTY_DRAFT: '输入框草稿为空，请先输入简要诉求再点击增强',
+  EMPTY_RESULT: '生成的增强提示词为空',
+  ENHANCE_FAILED: '指令增强失败',
+  NO_COMPOSER: '未找到当前对话输入框',
+  FILL_FAILED: '写入输入框失败',
+  API_HINT_AUTH: '（Key 无效或无权限）',
+  API_HINT_URL: '（Base URL 或模型名可能不对）',
+  API_HINT_QUOTA: '（额度不足或限流）',
+  FALLBACK_TO_BUILTIN: '外部 API 不可用，已改用内置模型',
+  FALLBACK_TO_LOCAL: '已自动切换离线工作区增强',
+};
+
+export const ERROR_EN = {
+  NO_API_KEY: 'No API key yet. Configure one in the Prompt Enhancer panel, or switch to the built-in model.',
+  API_URL_MODEL_MISSING: 'Base URL or model name is not configured.',
+  API_HTTP_ERROR: '{detail} (HTTP {status} · {url})',
+  API_EMPTY: 'The API returned an empty response ({url})',
+  GEMINI_HTTP_ERROR: '{detail} (HTTP {status} · {url})',
+  GEMINI_EMPTY: 'Gemini returned an empty response',
+  NET_TIMEOUT: 'API request timed out or was cancelled ({url})',
+  NET_DNS: 'Cannot resolve the API host — check the Base URL ({url})',
+  NET_REFUSED: 'Connection refused — service not running or wrong port ({url})',
+  NET_TLS: 'TLS handshake failed — certificate or proxy issue ({url})',
+  NET_PROXY: 'Proxy connection failed — the local proxy may be unavailable ({url})',
+  NET_UNREACHABLE: 'Cannot reach the API — network or Base URL problem ({url}): {detail}',
+  BUILTIN_NO_CREDENTIALS: 'Antigravity local service credentials not found (ANTIGRAVITY_LS_ADDRESS)',
+  UNKNOWN_MODEL: 'Built-in model "{model}" is unavailable in this Antigravity version. Refresh the list in the panel and pick another.',
+  BUILTIN_CREATE_FAILED: 'Could not create the built-in enhancement session ({detail})',
+  BUILTIN_TIMEOUT: 'The built-in model timed out',
+  BUILTIN_RUN_FAILED: '{detail}',
+  ENHANCE_TIMEOUT: 'Enhancement timed out',
+  ENHANCE_CANCELED: 'Enhancement cancelled',
+  EMPTY_DRAFT: 'The draft is empty — write a short request before enhancing',
+  EMPTY_RESULT: 'The enhanced prompt came back empty',
+  ENHANCE_FAILED: 'Enhancement failed',
+  NO_COMPOSER: 'Composer not found',
+  FILL_FAILED: 'Could not write into the composer',
+  API_HINT_AUTH: '(invalid or unauthorized key)',
+  API_HINT_URL: '(check the Base URL or model name)',
+  API_HINT_QUOTA: '(quota exhausted or rate limited)',
+  FALLBACK_TO_BUILTIN: 'External API unavailable — using the built-in model',
+  FALLBACK_TO_LOCAL: 'Using the offline workspace enhancer',
+};
+
+/** 渲染某张错误表里的模板；params.hintCode 会按同一语言追加归因提示。 */
+export function renderTableTemplate(table, code, params = {}, fallback = '') {
+  const tpl = code && table ? table[code] : '';
+  if (!tpl) return fallback || code || '';
+  let out = String(tpl).replace(/\{(\w+)\}/g, (_, k) => (params?.[k] == null ? '' : String(params[k])));
+  const hintCode = params?.hintCode;
+  if (hintCode && table[hintCode]) out += ' ' + table[hintCode];
+  return out;
+}
+
+/** 把 code + params 渲染成目标语言文本；无 code 时回退传入的原文。 */
+export function errorText(code, params = {}, locale = 'zh', fallback = '') {
+  return renderTableTemplate(locale === 'en' ? ERROR_EN : ERROR_ZH, code, params, fallback);
+}
+
 export function resolveLocale(setting, navLang = '') {
   const s = String(setting || 'auto').toLowerCase();
   if (s === 'zh' || s === 'en') return s;
