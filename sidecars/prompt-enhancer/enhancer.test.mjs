@@ -25,7 +25,7 @@ import {
   probeExternalApi,
   parseAvailableModels,
 } from './llm_enhancer.mjs';
-import { createSettingsStore, maskApiKey, sanitizeSettings } from './settings.mjs';
+import { createSettingsStore, maskApiKey, sanitizeSettings, STYLE_PRESETS } from './settings.mjs';
 import { createPanelHtml } from './ui_panel.mjs';
 
 function varint(n) {
@@ -157,10 +157,37 @@ test('payload builder embeds draft and context; local template references matche
   assert.match(systemPrompt, /任务目标/);
   assert.match(userMessage, /<raw_draft>\n加个重试\n<\/raw_draft>/);
   assert.match(userMessage, /src\/a\.ts/);
-  for (const style of ['balanced', 'structured', 'bugfix', 'concise']) {
+  for (const style of ['balanced', 'structured', 'bugfix', 'concise', 'wishful']) {
     const out = enhanceViaLocalTemplate({ rawBody: '接口偶发报错', style, ctx });
     assert.match(out, /src\/a\.ts/, style);
   }
+  const wishOut = enhanceViaLocalTemplate({ rawBody: '让搜索快 100 倍', style: 'wishful', ctx });
+  assert.match(wishOut, /极限目标（许愿模式）/);
+  assert.match(wishOut, /不可破坏约束/);
+  assert.match(wishOut, /可证伪验收/);
+});
+
+test('wishful style is selectable and translates into a falsifiable stretch prompt', () => {
+  const wish = STYLE_PRESETS.find(s => s.id === 'wishful');
+  assert.ok(wish, 'wishful preset must exist');
+  assert.equal(wish.shortLabel, '许愿');
+  assert.ok(wish.labelEn && wish.descEn, 'wishful preset needs English copy');
+  for (const preset of STYLE_PRESETS) {
+    assert.ok(preset.labelEn && preset.descEn, preset.id + ' needs English copy');
+    assert.ok(!/[\u4e00-\u9fa5]/.test(preset.labelEn + preset.descEn), preset.id + ' English copy must not contain Chinese');
+  }
+
+  const ctx = {
+    hasWorkspace: true, workspacePath: '/w', workspaceLabel: 'w', techStack: 'Node.js',
+    treeLines: ['src/'], matchedFiles: ['src/search.ts'], gitDirtyFiles: [], projectRules: '', recentTurns: [],
+  };
+  const { systemPrompt, userMessage } = buildPromptEnhancerPayload({ rawBody: '让搜索快 100 倍', style: 'wishful', ctx });
+  assert.match(systemPrompt, /妄想许愿式/);
+  assert.match(systemPrompt, /10x~100x/);
+  assert.match(systemPrompt, /严禁编造/);
+  assert.match(systemPrompt, /属性测试/);
+  assert.match(userMessage, /让搜索快 100 倍/);
+  assert.match(userMessage, /src\/search\.ts/);
 });
 
 test('enhancePrompt local engine end-to-end with explicit workspace', async () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // CLI used by the /enhance skill (and handy for debugging):
 //   node cli.mjs context  --workspace <dir> --prompt "粗糙想法" [--json]
-//   node cli.mjs enhance  --workspace <dir> --prompt "粗糙想法" [--style balanced|structured|bugfix|concise] [--engine auto|builtin|api|local] [--json]
+//   node cli.mjs enhance  --workspace <dir> --prompt "粗糙想法" [--style balanced|structured|bugfix|concise|wishful] [--engine auto|builtin|api|local] [--json]
 //   node cli.mjs fill     --text "要填入主输入框的内容"   (需要 Sidecar 正在运行)
 //   node cli.mjs status
 import { existsSync, readFileSync } from 'node:fs';
@@ -142,7 +142,7 @@ async function main() {
   process.stdout.write([
     'AGY Prompt Enhancer CLI',
     '  context --workspace <dir> --prompt "..." [--json] [--no-turns]',
-    '  enhance --workspace <dir> --prompt "..." [--style balanced|structured|bugfix|concise] [--engine auto|builtin|api|local] [--model <id>] [--json]',
+    '  enhance --workspace <dir> --prompt "..." [--style balanced|structured|bugfix|concise|wishful] [--engine auto|builtin|api|local] [--model <id>] [--json]',
     '  fill --text "..."',
     '  status',
   ].join('\n') + '\n');

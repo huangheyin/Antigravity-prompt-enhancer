@@ -35,6 +35,14 @@ export const STYLE_PRESETS = [
     desc: '浓缩为 1~3 句高信息密度的专业研发指令 + 精准相对路径锚点，极致省 Token。',
     descEn: 'Compressed into 1–3 dense sentences with precise relative-path anchors. Minimal tokens.',
   },
+  {
+    id: 'wishful',
+    label: '🌌 妄想许愿',
+    labelEn: '🌌 Wishful',
+    shortLabel: '许愿',
+    desc: '把普通诉求拉升为看似过分的野心目标：数量级指标、零破坏约束、属性测试与反例验证；允许激进重构，但每条豪言都必须可测量、可回滚。',
+    descEn: 'Lifts a normal request into an over-ambitious but testable goal: order-of-magnitude targets, zero-breakage constraints, property tests and counterexamples. Bold refactors allowed, every claim measurable and reversible.',
+  },
 ];
 
 export const API_PROVIDER_PRESETS = [
