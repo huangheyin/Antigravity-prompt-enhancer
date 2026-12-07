@@ -2,6 +2,37 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## 1.6.0 — 2026-12-07
+
+### 重构与优化
+
+- **`wishful` 场景分流与真实项目锚定**：新增 `inferTaskDomain()`，自动区分 UI 交互、底层性能/算法、排错修复与通用开发——UI 交互任务聚焦删减冗余状态与状态机/DOM 反例（不再硬塞“快 100 倍”），底层性能与排错任务按场景精准加权；外部 API 在 `wishful` 下使用 `temperature: 0.55`。
+- **上下文增强升级**：`context_scanner.mjs` 新增测试/校验命令自动探测（`testCommand`）与前 2 个命中源码文件的导出符号骨架提取（`fileSymbols`）；`readTextHead` 改为 `openSync` + `readSync` 定长前缀读取，并为 `workspaceIndexCache` 与 `gitDirtyCache` 增加 12 项有界缓存。
+- **消除重复代码**：合并 `llm_enhancer.mjs` 中外部 API 调用与连接探测为统一 `callExternalModel()`，统一 `context_scanner.mjs` 只读 SQLite 打开/关闭逻辑为 `withReadonlyDb()`，重构本地模板并合并两处核心模块约 440 行重复/冗余逻辑。
+- **输入框防雪球重跑与并发写入锁**：对已增强文本再次点击增强或切换风格时自动基于 `undoSnapshot.rawText` 原稿重跑；`replaceEditorText` 增加串行写队列与纯函数 `planDecoratorReplacement()` 决策器。
+- **属性测试覆盖**：在 `enhancer.test.mjs` 新增 150 组随机多附件 DOM 树（含 5 附件云盘拖入、并发写入、嵌套装饰节点）、`planDecoratorReplacement` 全排列矩阵、300 组 `parsePbFields` 模糊测试及 `cleanEnhancedOutput` 幂等性验证（共 21 项测试全绿）。
+
+## 1.5.2 — 2026-12-07
+
+### 修复
+
+- **多附件拖入输入框误报「正文与 N 个附件交错」**：修复 `textBeforeNode()` 未先剔除附件节点自身文本的缺陷（原先只要拖入 `>= 2` 个文件，第 1~N-1 个附件的文件名就会被当作"最后一个附件前的正文"，必定触发交错警告）；同时补齐「文字在前、附件在后」的原地局部替换模式，仅当正文真正夹在附件之间或两侧均有正文时才安全回退剪贴板。
+
+### 优化
+
+- **`structured` 风格禁止 XML 标签包裹**：明确要求使用标准 Markdown 小节标题，防止轻量模型受 `<raw_draft>` 影响输出 `<TASK_OBJECTIVE>` 等 XML 标签。
+- **`balanced` / `bugfix` / `concise` 补全离线英文模板与 `bugfix` 专属结构**：所有 5 种风格在 `local` 引擎下均支持中英文自动匹配；`bugfix` 拆出独立的「异常现象 / 排查链路 / 根因修复与兄弟路径排查」结构，并约束 `balanced` 不擅自追加非请求的文档更新。
+- **文件相关性匹配降噪**：未提及文档/清单时，降低未提交 `.md`、`plugin.json`、`package.json` 的干扰权重，避免 `README.md`/`CHANGELOG.md` 在开发或排错任务中挤掉源码文件。
+
+## 1.5.1 — 2026-12-07
+
+### 优化
+
+- **🌌 重构「妄想许愿」(`wishful`) 模式**：对齐 @poteto（土豆姐）原贴四大核心杠杆，去掉原本偏保守的“方案取舍 / 止损条件 / 不可达说明上限”等退缩措辞：
+  - LLM 提示词直接下达高张力工程硬要求：数量级提速（10x–100x）与内存/开销下降 ≥1/3、删掉一半冗余代码且零破坏、把修过的每个 bug 转为属性测试、找出全部隐式不变量并证明或构造反例；
+  - 离线本地模板补齐中英文自动适配与任务类型感知（`bugfix` / `research` / 默认重构），英文草稿不再输出中文模板套话；
+  - 同步更新 `STYLE_PRESETS` 卡片描述与 `/enhance` 技能说明。
+
 ## 1.5.0 — 2026-12-07
 
 ### 新增

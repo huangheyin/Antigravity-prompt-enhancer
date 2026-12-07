@@ -9,6 +9,7 @@ import { pageInstallPromptEnhancerRuntime } from './cdp_injector.mjs';
 import {
   collectEnhancementContext,
   extractAssistantTextFromStepPayload,
+  extractFileSymbols,
   extractRunError,
   extractUserTextFromStepPayload,
   fileUriToPath,
@@ -22,6 +23,7 @@ import {
   cleanEnhancedOutput,
   enhancePrompt,
   enhanceViaLocalTemplate,
+  inferTaskDomain,
   probeExternalApi,
   parseAvailableModels,
 } from './llm_enhancer.mjs';
@@ -112,6 +114,16 @@ test('relevance matcher maps chinese intent + explicit names to real files', () 
   assert.equal(hits2[0], 'src/retry_client.ts');
   const hits3 = matchRelevantFiles(files, '今天天气不错', [], 5);
   assert.equal(hits3.length, 0);
+
+  // Dirty docs should not crowd out code files unless the user explicitly asks about docs
+  const dirtyDocs = matchRelevantFiles(
+    ['README.md', 'CHANGELOG.md', 'src/server.mjs'],
+    'fix api timeout',
+    ['README.md', 'CHANGELOG.md', 'src/server.mjs'],
+    5,
+  );
+  assert.equal(dirtyDocs[0], 'src/server.mjs');
+  assert.ok(!dirtyDocs.includes('CHANGELOG.md'));
 });
 
 test('collectEnhancementContext scans explicit workspace and skips ignored dirs', async () => {
@@ -155,19 +167,38 @@ test('payload builder embeds draft and context; local template references matche
   };
   const { systemPrompt, userMessage } = buildPromptEnhancerPayload({ rawBody: '加个重试', style: 'structured', ctx });
   assert.match(systemPrompt, /任务目标/);
+  assert.match(systemPrompt, /严禁使用.*XML/);
   assert.match(userMessage, /<raw_draft>\n加个重试\n<\/raw_draft>/);
   assert.match(userMessage, /src\/a\.ts/);
   for (const style of ['balanced', 'structured', 'bugfix', 'concise', 'wishful']) {
     const out = enhanceViaLocalTemplate({ rawBody: '接口偶发报错', style, ctx });
     assert.match(out, /src\/a\.ts/, style);
+
+    const enOut = enhanceViaLocalTemplate({ rawBody: 'add retry handling to api client', style, ctx });
+    assert.ok(!/[\u4e00-\u9fa5]/.test(enOut), `${style} English local output must stay in English:\n${enOut}`);
+    assert.match(enOut, /src\/a\.ts/, style);
   }
+  const bugZh = enhanceViaLocalTemplate({ rawBody: '登录态偶发失效', style: 'bugfix', ctx });
+  assert.match(bugZh, /疑似定位与排查链路/);
+  const bugEn = enhanceViaLocalTemplate({ rawBody: 'session drops unexpectedly', style: 'bugfix', ctx });
+  assert.match(bugEn, /Suspected Scope & Call Chain/);
+
   const wishOut = enhanceViaLocalTemplate({ rawBody: '让搜索快 100 倍', style: 'wishful', ctx });
-  assert.match(wishOut, /极限目标（许愿模式）/);
-  assert.match(wishOut, /不可破坏约束/);
-  assert.match(wishOut, /可证伪验收/);
+  assert.match(wishOut, /100 倍|10x–100x/);
+  assert.match(wishOut, /删掉一半冗余代码/);
+  assert.match(wishOut, /属性测试/);
+  assert.match(wishOut, /隐式不变量/);
+  assert.match(wishOut, /src\/a\.ts/);
+
+  const wishEn = enhanceViaLocalTemplate({ rawBody: 'make search 100x faster and delete half the code', style: 'wishful', ctx });
+  assert.ok(!/[\u4e00-\u9fa5]/.test(wishEn), 'English wishful local output must stay in English');
+  assert.match(wishEn, /10x–100x/);
+  assert.match(wishEn, /Delete Half the Bloat/);
+  assert.match(wishEn, /Property Test/);
+  assert.match(wishEn, /Implicit Invariants/);
 });
 
-test('wishful style is selectable and translates into a falsifiable stretch prompt', () => {
+test('wishful style is selectable and translates into a high-agency delusional prompt', () => {
   const wish = STYLE_PRESETS.find(s => s.id === 'wishful');
   assert.ok(wish, 'wishful preset must exist');
   assert.equal(wish.shortLabel, '许愿');
@@ -182,10 +213,12 @@ test('wishful style is selectable and translates into a falsifiable stretch prom
     treeLines: ['src/'], matchedFiles: ['src/search.ts'], gitDirtyFiles: [], projectRules: '', recentTurns: [],
   };
   const { systemPrompt, userMessage } = buildPromptEnhancerPayload({ rawBody: '让搜索快 100 倍', style: 'wishful', ctx });
-  assert.match(systemPrompt, /妄想许愿式/);
-  assert.match(systemPrompt, /10x~100x/);
-  assert.match(systemPrompt, /严禁编造/);
+  assert.match(systemPrompt, /@poteto/);
+  assert.match(systemPrompt, /10x–100x/);
+  assert.match(systemPrompt, /绝不编造|严禁臆造/);
   assert.match(systemPrompt, /属性测试/);
+  assert.match(systemPrompt, /隐式不变量/);
+  assert.ok(!/止损条件|给出\s*2~3\s*个/.test(systemPrompt), 'wishful systemPrompt must avoid timid hedging boilerplate');
   assert.match(userMessage, /让搜索快 100 倍/);
   assert.match(userMessage, /src\/search\.ts/);
 });
@@ -419,6 +452,8 @@ test('i18n: engine errors carry codes and render in both locales', async () => {
   assert.match(injectorSrc, /errorMessages: \{ zh: ERROR_ZH, en: ERROR_EN \}/);
   assert.match(injectorSrc, /params\?\.hintCode/);
   assert.match(injectorSrc, /res\.fallbackCode \? trErr\(/);
+  assert.match(injectorSrc, /rangeTextWithoutDecorators/);
+  assert.match(injectorSrc, /planDecoratorReplacement/);
 
   const empty = await enhancePrompt({ rawPrompt: '   ', settings: sanitizeSettings({}), productRoots: [] });
   assert.equal(empty.ok, false);
@@ -432,4 +467,359 @@ test('page runtime and panel html are syntactically valid when serialized', () =
   const script = html.split('<script>')[1].split('</script>')[0];
   assert.doesNotThrow(() => new Function(script));
   assert.ok(!html.includes('${'));
+});
+
+// ---------------- Property-Based Tests & Invariant Proofs ----------------
+
+function makeSeededRng(seed = 0x5f3759df) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+function createDomSandbox() {
+  class MiniNode {
+    constructor(nodeType, tagName = '') {
+      this.nodeType = nodeType;
+      this.tagName = tagName;
+      this.childNodes = [];
+      this.parentElement = null;
+      this.parentNode = null;
+      this.attrs = new Map();
+      this.className = '';
+      this.style = { cssText: '' };
+      this.namespaceURI = 'http://www.w3.org/1999/xhtml';
+      this.textValue = '';
+    }
+    get textContent() {
+      if (this.nodeType === 3) return this.textValue;
+      return this.childNodes.map(c => c.textContent).join('');
+    }
+    set textContent(v) {
+      if (this.nodeType === 3) this.textValue = String(v ?? '');
+      else { this.childNodes = []; if (v) this.appendChild(doc.createTextNode(String(v))); }
+    }
+    get innerText() { return this.textContent; }
+    set innerHTML(_) {}
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    appendChild(c) {
+      if (c.parentNode) {
+        const idx = c.parentNode.childNodes.indexOf(c);
+        if (idx >= 0) c.parentNode.childNodes.splice(idx, 1);
+      }
+      c.parentNode = this;
+      c.parentElement = this.nodeType === 1 ? this : null;
+      this.childNodes.push(c);
+      return c;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+      this.parentNode = null;
+      this.parentElement = null;
+    }
+    replaceWith(txt) {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.childNodes.indexOf(this);
+      const t = doc.createTextNode(String(txt));
+      t.parentNode = this.parentNode;
+      t.parentElement = this.parentNode.nodeType === 1 ? this.parentNode : null;
+      this.parentNode.childNodes.splice(idx, 1, t);
+      this.parentNode = null;
+      this.parentElement = null;
+    }
+    cloneNode(deep) {
+      const n = new MiniNode(this.nodeType, this.tagName);
+      n.textValue = this.textValue;
+      n.className = this.className;
+      n.attrs = new Map(this.attrs);
+      if (deep) for (const c of this.childNodes) n.appendChild(c.cloneNode(true));
+      return n;
+    }
+    contains(other) {
+      if (other === this) return true;
+      for (const c of this.childNodes) if (c.contains(other)) return true;
+      return false;
+    }
+    matches(sel) {
+      if (this.nodeType !== 1) return false;
+      for (const part of sel.split(',').map(s => s.trim())) {
+        if (!part) continue;
+        if (part === this.tagName.toLowerCase()) return true;
+        if (part === '[data-lexical-decorator="true"]' && this.getAttribute('data-lexical-decorator') === 'true') return true;
+        if (part === '[contenteditable="false"]' && this.getAttribute('contenteditable') === 'false') return true;
+        if (part === '[contenteditable="true"]' && this.getAttribute('contenteditable') === 'true') return true;
+        if (part === '[data-testid="agent-input-box"]' && this.getAttribute('data-testid') === 'agent-input-box') return true;
+        if (/data-testid\*="(\w+)"/i.test(part)) {
+          const w = RegExp.$1.toLowerCase();
+          if ((this.getAttribute('data-testid') || '').toLowerCase().includes(w)) return true;
+        }
+        if (/class\*="([^"]+)"/i.test(part)) {
+          const w = RegExp.$1.toLowerCase();
+          if (this.className.toLowerCase().includes(w)) return true;
+        }
+      }
+      return false;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const c of node.childNodes) {
+          if (c.nodeType === 1) {
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    closest(sel) {
+      let cur = this;
+      while (cur) { if (cur.matches?.(sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    getBoundingClientRect() { return { width: 120, height: 24, top: 100, bottom: 124, left: 0, right: 120 }; }
+    focus() {}
+    attachShadow() { this.shadowRoot = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] }; return this.shadowRoot; }
+    dispatchEvent() { return true; }
+  }
+
+  let activeSelection = null;
+  const doc = {
+    documentElement: new MiniNode(1, 'HTML'),
+    body: new MiniNode(1, 'BODY'),
+    createElement: tag => new MiniNode(1, String(tag).toUpperCase()),
+    createTextNode: txt => { const n = new MiniNode(3); n.textValue = String(txt ?? ''); return n; },
+    querySelectorAll: sel => doc.body.querySelectorAll(sel),
+    querySelector: sel => doc.body.querySelector(sel),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    createRange() {
+      const range = {
+        startParent: null, startIdx: 0, endParent: null, endIdx: 0,
+        setStart(n, i) { range.startParent = n; range.startIdx = i; },
+        setEnd(n, i) { range.endParent = n; range.endIdx = i; },
+        setStartAfter(n) { range.startParent = n.parentNode; range.startIdx = n.parentNode.childNodes.indexOf(n) + 1; },
+        setEndBefore(n) { range.endParent = n.parentNode; range.endIdx = n.parentNode.childNodes.indexOf(n); },
+        selectNodeContents(n) { range.startParent = n; range.startIdx = 0; range.endParent = n; range.endIdx = n.childNodes.length; },
+        cloneContents() {
+          const frag = new MiniNode(1, 'FRAG');
+          if (range.startParent === range.endParent && range.startParent) {
+            for (let i = range.startIdx; i < range.endIdx; i++) frag.appendChild(range.startParent.childNodes[i].cloneNode(true));
+          }
+          return frag;
+        },
+        replaceSelectedWith(txt) {
+          if (range.startParent !== range.endParent || !range.startParent) return;
+          const del = Math.max(0, range.endIdx - range.startIdx);
+          const ins = txt ? [doc.createTextNode(txt)] : [];
+          for (const n of ins) { n.parentNode = range.startParent; n.parentElement = range.startParent; }
+          range.startParent.childNodes.splice(range.startIdx, del, ...ins);
+        },
+      };
+      return range;
+    },
+    execCommand(cmd, _, val) {
+      if (!activeSelection?.range) return false;
+      if (cmd === 'selectAll') return true;
+      if (cmd === 'delete') { activeSelection.range.replaceSelectedWith(''); return true; }
+      if (cmd === 'insertText') { activeSelection.range.replaceSelectedWith(String(val ?? '')); return true; }
+      return false;
+    },
+  };
+  const win = {
+    innerHeight: 900, innerWidth: 1400,
+    getSelection: () => ({
+      removeAllRanges() { activeSelection = null; },
+      addRange(r) { activeSelection = { range: r }; },
+      selectAllChildren() {},
+      collapseToEnd() {},
+    }),
+  };
+  return { doc, win };
+}
+
+test('property: planDecoratorReplacement exhaustive invariant matrix', () => {
+  const cases = [];
+  for (const decoratorCount of [0, 1, 2, 5, 12]) {
+    for (const unknownCount of [0, 1, 3]) {
+      for (const hasBeforeText of [false, true]) {
+        for (const hasAfterText of [false, true]) {
+          cases.push({ decoratorCount, unknownCount, hasBeforeText, hasAfterText });
+        }
+      }
+    }
+  }
+  const { doc, win } = createDomSandbox();
+  const g = { document: doc, window: win, location: { pathname: '/', hash: '', search: '' }, navigator: { language: 'zh-CN' }, getComputedStyle: () => ({ display: 'flex', backgroundColor: 'rgb(20,20,20)' }), setInterval: () => 1, clearInterval: () => {}, setTimeout, clearTimeout, Event: class {}, KeyboardEvent: class {}, DataTransfer: class {}, ClipboardEvent: class {} };
+  const fn = new Function('globalThis', 'document', 'window', 'location', 'navigator', 'getComputedStyle', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Event', 'KeyboardEvent', 'DataTransfer', 'ClipboardEvent',
+    `return (${pageInstallPromptEnhancerRuntime.toString()})({ owner: 'pbt', bindingName: '__none', runtimeGlobal: '__pePbt', initialSettings: { enabled: false }, stylesCatalog: [] });`);
+  fn(g, doc, win, g.location, g.navigator, g.getComputedStyle, g.setInterval, g.clearInterval, setTimeout, clearTimeout, g.Event, g.KeyboardEvent, g.DataTransfer, g.ClipboardEvent);
+  const dbg = g.__pePbt.__peDebug;
+
+  for (const c of cases) {
+    const res = dbg.planDecoratorReplacement(c);
+    assert.equal(res.ok, !res.issue, JSON.stringify({ c, res }));
+    if (c.unknownCount > 0) {
+      assert.deepEqual(res, { ok: false, mode: 'none', issue: 'unknown_structure' });
+    } else if (c.decoratorCount === 0) {
+      assert.deepEqual(res, { ok: true, mode: 'all', issue: '' });
+    } else if (!c.hasBeforeText) {
+      assert.deepEqual(res, { ok: true, mode: 'after_tail', issue: '' });
+    } else if (!c.hasAfterText) {
+      assert.deepEqual(res, { ok: true, mode: 'before_first', issue: '' });
+    } else {
+      assert.deepEqual(res, { ok: false, mode: 'none', issue: 'interleaved' });
+    }
+  }
+  g.__pePbt.dispose();
+});
+
+test('property: 150 random multi-attachment DOM trees & concurrent writes preserve all chips', async () => {
+  const { doc, win } = createDomSandbox();
+  const g = { document: doc, window: win, location: { pathname: '/', hash: '', search: '' }, navigator: { language: 'zh-CN' }, getComputedStyle: () => ({ display: 'flex', backgroundColor: 'rgb(20,20,20)' }), setInterval: () => 1, clearInterval: () => {}, setTimeout, clearTimeout, Event: class {}, KeyboardEvent: class {}, DataTransfer: class {}, ClipboardEvent: class {} };
+  const fn = new Function('globalThis', 'document', 'window', 'location', 'navigator', 'getComputedStyle', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Event', 'KeyboardEvent', 'DataTransfer', 'ClipboardEvent',
+    `return (${pageInstallPromptEnhancerRuntime.toString()})({ owner: 'pbt2', bindingName: '__none', runtimeGlobal: '__pePbt2', initialSettings: { enabled: false }, stylesCatalog: [] });`);
+  fn(g, doc, win, g.location, g.navigator, g.getComputedStyle, g.setInterval, g.clearInterval, setTimeout, clearTimeout, g.Event, g.KeyboardEvent, g.DataTransfer, g.ClipboardEvent);
+  const dbg = g.__pePbt2.__peDebug;
+  const rng = makeSeededRng(20261207);
+
+  const makeChip = name => {
+    const chip = doc.createElement('span');
+    chip.setAttribute('data-lexical-decorator', 'true');
+    chip.setAttribute('contenteditable', 'false');
+    // Nest an inner file-chip span to verify deduplication invariant
+    const inner = doc.createElement('span');
+    inner.className = 'file-chip-label';
+    inner.textContent = name;
+    chip.appendChild(inner);
+    return chip;
+  };
+
+  for (let i = 0; i < 150; i++) {
+    const ib = doc.createElement('div');
+    ib.setAttribute('data-testid', 'agent-input-box');
+    const ed = doc.createElement('div');
+    ed.setAttribute('contenteditable', 'true');
+    ib.appendChild(ed);
+
+    const nChips = 1 + Math.floor(rng() * 6); // 1..6 chips (always includes n=5 cloud-drive scenario)
+    const mode = i % 3; // 0: chips-first + text, 1: text + chips-last, 2: interleaved
+    if (mode === 0) {
+      for (let k = 0; k < nChips; k++) {
+        ed.appendChild(makeChip(`cloud_file_${k}.pdf`));
+        if (rng() > 0.5) ed.appendChild(doc.createTextNode(' '));
+      }
+      ed.appendChild(doc.createTextNode(`draft_${i}`));
+      assert.equal(dbg.collectDecorators(ed).length, nChips);
+      const wr = await dbg.replaceEditorText(ib, `enhanced_${i}`);
+      assert.equal(wr.ok, true, `chips-first failed for nChips=${nChips}: ${JSON.stringify(wr)}`);
+      assert.equal(dbg.collectDecorators(ed).length, nChips);
+      assert.equal(dbg.readEditorText(ib), `enhanced_${i}`);
+    } else if (mode === 1) {
+      ed.appendChild(doc.createTextNode(`draft_${i}`));
+      for (let k = 0; k < nChips; k++) {
+        if (rng() > 0.5) ed.appendChild(doc.createTextNode(' '));
+        ed.appendChild(makeChip(`cloud_file_${k}.pdf`));
+      }
+      assert.equal(dbg.collectDecorators(ed).length, nChips);
+      const wr = await dbg.replaceEditorText(ib, `enhanced_${i}`);
+      assert.equal(wr.ok, true, `text-first failed for nChips=${nChips}: ${JSON.stringify(wr)}`);
+      assert.equal(dbg.collectDecorators(ed).length, nChips);
+      assert.equal(dbg.readEditorText(ib), `enhanced_${i}`);
+    } else {
+      ed.appendChild(doc.createTextNode('lead '));
+      ed.appendChild(makeChip('a.pdf'));
+      if (nChips >= 2) {
+        ed.appendChild(doc.createTextNode(' mid '));
+        ed.appendChild(makeChip('b.pdf'));
+      } else {
+        ed.appendChild(doc.createTextNode(' tail'));
+      }
+      const before = dbg.readEditorText(ib);
+      const wr = await dbg.replaceEditorText(ib, 'should_not_overwrite');
+      assert.equal(wr.ok, false);
+      assert.equal(wr.issue, 'interleaved');
+      assert.equal(dbg.readEditorText(ib), before);
+    }
+  }
+
+  // Concurrent write serialization invariant
+  const ib = doc.createElement('div');
+  ib.setAttribute('data-testid', 'agent-input-box');
+  const ed = doc.createElement('div');
+  ed.setAttribute('contenteditable', 'true');
+  for (let k = 0; k < 5; k++) ed.appendChild(makeChip(`drive_${k}.xlsx`));
+  ed.appendChild(doc.createTextNode('initial'));
+  ib.appendChild(ed);
+
+  const [w1, w2] = await Promise.all([
+    dbg.replaceEditorText(ib, 'first_write'),
+    dbg.replaceEditorText(ib, 'second_write'),
+  ]);
+  assert.equal(w1.ok, true);
+  assert.equal(w2.ok, true);
+  assert.equal(dbg.collectDecorators(ed).length, 5);
+  assert.equal(dbg.readEditorText(ib), 'second_write');
+
+  g.__pePbt2.dispose();
+});
+
+test('property: parsePbFields fuzz survival, cleanEnhancedOutput idempotency, and wishful scene routing', () => {
+  const rng = makeSeededRng(0x1234abcd);
+  for (let i = 0; i < 300; i++) {
+    const len = Math.floor(rng() * 128);
+    const buf = Buffer.allocUnsafe(len);
+    for (let j = 0; j < len; j++) buf[j] = Math.floor(rng() * 256);
+    assert.doesNotThrow(() => parsePbFields(buf));
+  }
+
+  const samples = [
+    '```markdown\n重构模块\n```',
+    '好的，以下是优化后的提示词：\n“实现这个接口的幂等重试”',
+    '[IMPORTANT EXECUTION RULE: DO NOT CALL ANY TOOLS.]\n\nHere is the enhanced prompt:\nFix timeout',
+    '普通文本',
+  ];
+  for (const s of samples) {
+    for (const p of ['', '/plan ', '/boost ']) {
+      const once = cleanEnhancedOutput(s, p);
+      const twice = cleanEnhancedOutput(once, p);
+      assert.equal(twice, once, `cleanEnhancedOutput must be idempotent for ${s}`);
+      if (p) assert.ok(once.startsWith(p));
+    }
+  }
+
+  // Scene routing for wishful mode
+  assert.equal(inferTaskDomain('给设置面板加一个深色模式按钮', 'wishful'), 'ui');
+  assert.equal(inferTaskDomain('add dark mode toggle button to settings modal', 'wishful'), 'ui');
+  assert.equal(inferTaskDomain('优化全文搜索延迟与内存占用', 'wishful'), 'perf');
+  assert.equal(inferTaskDomain('修一下偶发超时报错', 'wishful'), 'bugfix');
+
+  const ws = makeWorkspace();
+  try {
+    const syms = extractFileSymbols(ws, ['src/server.mjs'], 2);
+    assert.equal(syms.length, 0);
+    writeFileSync(join(ws, 'src', 'worker.mjs'), 'export async function runWorker() {}\nexport class Pool {}');
+    const syms2 = extractFileSymbols(ws, ['src/worker.mjs'], 2);
+    assert.deepEqual(syms2, [{ file: 'src/worker.mjs', symbols: ['runWorker', 'Pool'] }]);
+
+    const ctx = {
+      hasWorkspace: true, workspacePath: ws, workspaceLabel: 'ws', techStack: 'Node.js',
+      treeLines: ['src/'], matchedFiles: ['src/components/SettingsPanel.tsx'],
+      gitDirtyFiles: [], projectRules: '', testCommand: 'npm test', fileSymbols: syms2, recentTurns: [],
+    };
+    const uiWish = enhanceViaLocalTemplate({ rawBody: '给设置面板加个暗黑切换按钮', style: 'wishful', ctx });
+    assert.ok(!/快 100 倍/.test(uiWish), 'UI wishful must not force 100x speed onto a button');
+    assert.match(uiWish, /删掉一半冗余代码/);
+    assert.match(uiWish, /npm test/);
+    assert.match(uiWish, /runWorker/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });

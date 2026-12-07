@@ -40,8 +40,8 @@ export const STYLE_PRESETS = [
     label: '🌌 妄想许愿',
     labelEn: '🌌 Wishful',
     shortLabel: '许愿',
-    desc: '把普通诉求拉升为看似过分的野心目标：数量级指标、零破坏约束、属性测试与反例验证；允许激进重构，但每条豪言都必须可测量、可回滚。',
-    descEn: 'Lifts a normal request into an over-ambitious but testable goal: order-of-magnitude targets, zero-breakage constraints, property tests and counterexamples. Bold refactors allowed, every claim measurable and reversible.',
+    desc: '土豆姐（@poteto）许愿式指令：10x–100x 性能与 -1/3 内存、删半代码零破坏、缺陷全转属性测试、隐式不变量证明或找反例；直接高压逼出架构级最优解。',
+    descEn: '@poteto-style delusional prompting: demand 10x–100x speed & 1/3 less memory, cut half the bloat without breaking anything, turn every bug into a property test, and prove or counterexample implicit invariants.',
   },
 ];
 

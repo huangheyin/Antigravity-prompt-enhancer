@@ -347,8 +347,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     return all.filter(n => !all.some(o => o !== n && o.contains(n)));
   };
 
-  const editorTextWithoutDecorators = editor => {
-    const clone = editor.cloneNode(true);
+  const fragmentTextWithoutDecorators = root => {
+    const clone = root.cloneNode(true);
     for (const n of collectDecorators(clone)) n.remove();
     for (const br of Array.from(clone.querySelectorAll('br'))) br.replaceWith('\n');
     for (const block of Array.from(clone.querySelectorAll('p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,div'))) {
@@ -361,16 +361,29 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       .trim();
   };
 
-  const textBeforeNode = (editor, anchor) => {
+  const editorTextWithoutDecorators = editor => fragmentTextWithoutDecorators(editor);
+
+  const rangeTextWithoutDecorators = (editor, setupRange) => {
     try {
       const r = document.createRange();
-      r.setStart(editor, 0);
-      r.setEndBefore(anchor);
-      return String(r.cloneContents().textContent || '').replace(/\u200B/g, '').trim();
+      setupRange(r);
+      const wrap = document.createElement('div');
+      wrap.appendChild(r.cloneContents());
+      return fragmentTextWithoutDecorators(wrap);
     } catch {
       return '';
     }
   };
+
+  const textBeforeNode = (editor, anchor) => rangeTextWithoutDecorators(editor, r => {
+    r.setStart(editor, 0);
+    r.setEndBefore(anchor);
+  });
+
+  const textAfterNode = (editor, anchor) => rangeTextWithoutDecorators(editor, r => {
+    r.setStartAfter(anchor);
+    r.setEnd(editor, editor.childNodes.length);
+  });
 
   // 第二道保险：即使某个附件节点没被上面的选择器识别，只要编辑器里出现"不是纯文本结构"的元素，
   // 就拒绝整段替换（宁可复制到剪贴板，也不销毁用户的东西）。
@@ -432,113 +445,120 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     return raw.trim();
   };
 
-  const replaceEditorText = async (ib, newText) => {
-    const editor = findEditorEl(ib);
-    if (!editor) return { ok: false, issue: 'no_editor' };
-    const target = String(newText ?? '');
+  const planDecoratorReplacement = ({ decoratorCount = 0, unknownCount = 0, hasBeforeText = false, hasAfterText = false }) => {
+    if (unknownCount > 0) return { ok: false, mode: 'none', issue: 'unknown_structure' };
+    if (decoratorCount <= 0) return { ok: true, mode: 'all', issue: '' };
+    if (!hasBeforeText) return { ok: true, mode: 'after_tail', issue: '' };
+    if (!hasAfterText) return { ok: true, mode: 'before_first', issue: '' };
+    return { ok: false, mode: 'none', issue: 'interleaved' };
+  };
 
-    if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
-      const proto = editor.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  let writeQueue = Promise.resolve();
+  const replaceEditorText = (ib, newText) => {
+    const run = async () => {
+      const editor = findEditorEl(ib);
+      if (!editor) return { ok: false, issue: 'no_editor' };
+      const target = String(newText ?? '');
+
+      if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
+        const proto = editor.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        editor.focus();
+        if (setter) setter.call(editor, target);
+        else editor.value = target;
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        editor.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true };
+      }
+
       editor.focus();
-      if (setter) setter.call(editor, target);
-      else editor.value = target;
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
-      editor.dispatchEvent(new Event('change', { bubbles: true }));
-      return { ok: true };
-    }
+      const beforeText = readEditorText(ib);
+      const decorators = collectDecorators(editor);
+      const beforeDecoratorCount = decorators.length;
+      const firstAnchor = decorators.length ? decorators[0] : null;
+      const tailAnchor = decorators.length ? decorators[decorators.length - 1] : null;
+      const unknown = findUnknownStructure(editor);
 
-    editor.focus();
-    const beforeText = readEditorText(ib);
-    // 有附件时只选中"最后一个附件之后的文本"，把附件节点保留下来；
-    // 文字与附件交错（附件前面还有正文）时无法安全局部替换，交给调用方走剪贴板兜底。
-    const decorators = collectDecorators(editor);
-    const beforeDecoratorCount = decorators.length;
-    const tailAnchor = decorators.length ? decorators[decorators.length - 1] : null;
+      const plan = planDecoratorReplacement({
+        decoratorCount: beforeDecoratorCount,
+        unknownCount: unknown.length,
+        hasBeforeText: tailAnchor ? Boolean(textBeforeNode(editor, tailAnchor)) : false,
+        hasAfterText: firstAnchor ? Boolean(textAfterNode(editor, firstAnchor)) : false,
+      });
+      if (!plan.ok) {
+        return { ok: false, issue: plan.issue, unknownCount: unknown.length, beforeText };
+      }
+      const replaceMode = plan.mode;
 
-    const unknown = findUnknownStructure(editor);
-    if (unknown.length) {
-      return { ok: false, issue: 'unknown_structure', unknownCount: unknown.length, beforeText };
-    }
-    if (tailAnchor && textBeforeNode(editor, tailAnchor)) {
-      return { ok: false, issue: 'interleaved', beforeText };
-    }
+      const applySelection = () => {
+        try {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          if (replaceMode === 'after_tail' && tailAnchor) {
+            range.setStartAfter(tailAnchor);
+            range.setEnd(editor, editor.childNodes.length);
+          } else if (replaceMode === 'before_first' && firstAnchor) {
+            range.setStart(editor, 0);
+            range.setEndBefore(firstAnchor);
+          } else {
+            range.selectNodeContents(editor);
+          }
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          if (replaceMode === 'all') document.execCommand('selectAll', false, null);
+        } catch {}
+      };
 
-    const applySelection = () => {
+      applySelection();
+      await new Promise(r => setTimeout(r, 25));
+
+      let applied = false;
+      try {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', target);
+        const pasteEv = new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        });
+        const notCancelled = editor.dispatchEvent(pasteEv);
+        await new Promise(r => setTimeout(r, 35));
+        const afterPaste = readEditorText(ib);
+        if (!notCancelled && afterPaste && afterPaste.slice(0, 24) === target.trim().slice(0, 24)) {
+          applied = true;
+        }
+      } catch {}
+
+      if (!applied) {
+        try {
+          applySelection();
+          if (target === '') document.execCommand('delete', false, null);
+          else document.execCommand('insertText', false, target);
+          applied = true;
+        } catch {}
+      }
+
+      if ((firstAnchor && !editor.contains(firstAnchor)) || (tailAnchor && !editor.contains(tailAnchor)) || collectDecorators(editor).length < beforeDecoratorCount) {
+        return { ok: false, issue: 'structural_damage', beforeText };
+      }
+
+      if (target === '' && readEditorText(ib) !== '') {
+        return { ok: false, issue: 'empty_clear_failed', beforeText };
+      }
+
       try {
         const sel = window.getSelection();
-        const range = document.createRange();
-        if (tailAnchor) {
-          range.setStartAfter(tailAnchor);
-          range.setEnd(editor, editor.childNodes.length);
-        } else {
-          range.selectNodeContents(editor);
+        if (sel) {
+          sel.selectAllChildren(editor);
+          sel.collapseToEnd();
         }
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        if (!tailAnchor) document.execCommand('selectAll', false, null);
       } catch {}
+
+      return { ok: applied, issue: applied ? '' : 'write_failed', beforeText };
     };
-
-    applySelection();
-
-    await new Promise(r => setTimeout(r, 25));
-
-    // Strategy 1: Synthetic plain-text ClipboardEvent('paste') preserves multiline paragraphs cleanly in Lexical/ProseMirror
-    let applied = false;
-    try {
-      const dt = new DataTransfer();
-      dt.setData('text/plain', target);
-      const pasteEv = new ClipboardEvent('paste', {
-        bubbles: true,
-        cancelable: true,
-        clipboardData: dt,
-      });
-      const notCancelled = editor.dispatchEvent(pasteEv);
-      await new Promise(r => setTimeout(r, 35));
-      const afterPaste = readEditorText(ib);
-      if (!notCancelled && afterPaste && afterPaste.slice(0, 24) === target.trim().slice(0, 24)) {
-        applied = true;
-      }
-    } catch {}
-
-    // Strategy 2: Fallback to execCommand('insertText') after selection
-    if (!applied) {
-      try {
-        applySelection();
-        if (target === '') {
-          document.execCommand('delete', false, null);
-        } else {
-          document.execCommand('insertText', false, target);
-        }
-        applied = true;
-      } catch {}
-    }
-
-    // 附件必须仍然在编辑器里，否则视为写入失败（调用方会复制到剪贴板，并可回滚原文）
-    if (tailAnchor && !editor.contains(tailAnchor)) {
-      return { ok: false, issue: 'structural_damage', beforeText };
-    }
-    // 写入前后对比附件数量：即使 tailAnchor 还在，也不能少任何一个
-    if (collectDecorators(editor).length < beforeDecoratorCount) {
-      return { ok: false, issue: 'structural_damage', beforeText };
-    }
-
-    // 清空场景下 execCommand('delete') 在 Lexical 里可能无效，不要谎报成功
-    if (target === '' && readEditorText(ib) !== '') {
-      return { ok: false, issue: 'empty_clear_failed', beforeText };
-    }
-
-    // Move caret to end
-    try {
-      const sel = window.getSelection();
-      if (sel) {
-        sel.selectAllChildren(editor);
-        sel.collapseToEnd();
-      }
-    } catch {}
-
-    return { ok: applied, issue: applied ? '' : 'write_failed', beforeText };
+    const next = writeQueue.then(run, run);
+    writeQueue = next.catch(() => {});
+    return next;
   };
 
   const findMountAnchor = ib => {
@@ -597,8 +617,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     if (!rawDraft) {
       showToast(
         attachmentCount
-          ? `已附加 ${attachmentCount} 个文件，但还没有写具体需求`
-          : '请先在输入框写下简短想法，再点击 ✨ 一键增强',
+          ? tr('已附加 {n} 个文件，但还没有写具体需求', { n: attachmentCount })
+          : tr('请先在输入框写下简短想法，再点击 ✨ 一键增强'),
         true,
       );
       findEditorEl(ib)?.focus();
@@ -615,11 +635,14 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     const convId = readConversationId();
     const workspaceHint = readWorkspaceHint();
     const projectId = readProjectId();
+    const sourcePrompt = (undoSnapshot?.rawText && rawDraft === String(undoSnapshot.enhancedText || '').trim())
+      ? undoSnapshot.rawText
+      : rawDraft;
 
     const res = await invokeSidecar({
       action: 'enhance',
       requestId: reqId,
-      rawPrompt: rawDraft,
+      rawPrompt: sourcePrompt,
       attachments,
       convId,
       workspaceHint,
@@ -648,7 +671,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     const wr = await replaceEditorText(latestIb, res.enhancedPrompt);
     if (wr.ok) {
       undoSnapshot = {
-        rawText: rawDraft,
+        rawText: sourcePrompt,
         enhancedText: res.enhancedPrompt,
         convId,
       };
@@ -1096,6 +1119,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       findMainComposerBox,
       findEditorEl,
       textBeforeNode,
+      textAfterNode,
+      planDecoratorReplacement,
     },
     notify(msg, isError = false) {
       showToast(msg, isError);
