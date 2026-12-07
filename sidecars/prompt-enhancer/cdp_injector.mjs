@@ -343,18 +343,64 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     } catch {
       return [];
     }
-    // 去嵌套：只保留最外层，避免同一个附件被父子元素重复计数
-    return all.filter(n => !all.some(o => o !== n && o.contains(n)));
+    if (all.length <= 1) return all;
+    // O(D * depth) deduplication: skip nested child elements inside an outer decorator chip
+    const chipSet = new Set(all);
+    return all.filter(n => {
+      let p = n.parentElement;
+      while (p && p !== root) {
+        if (chipSet.has(p)) return false;
+        p = p.parentElement;
+      }
+      return true;
+    });
   };
 
-  const fragmentTextWithoutDecorators = root => {
-    const clone = root.cloneNode(true);
-    for (const n of collectDecorators(clone)) n.remove();
-    for (const br of Array.from(clone.querySelectorAll('br'))) br.replaceWith('\n');
-    for (const block of Array.from(clone.querySelectorAll('p,li,pre,blockquote,h1,h2,h3,h4,h5,h6,div'))) {
-      block.appendChild(document.createTextNode('\n'));
+  const BLOCK_TAGS = new Set(['P', 'LI', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV']);
+
+  const hasEditorDraftText = editor => {
+    if (!editor) return false;
+    if (editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') {
+      return String(editor.value || '').trim().length > 0;
     }
-    return String(clone.textContent || '')
+    const stack = [editor];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (node.nodeType === 3) {
+        if (String(node.textContent || '').replace(/[\u200B\s]+/g, '').length > 0) return true;
+        continue;
+      }
+      if (node !== editor && node.nodeType === 1 && node.matches?.(DECORATOR_CANDIDATE) && looksLikeChip(node)) continue;
+      const children = node.childNodes;
+      if (children?.length) {
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+      }
+    }
+    return false;
+  };
+
+  // Zero-clone pure DOM walk: extracts non-decorator text without cloneNode(true) or temporary elements
+  const fragmentTextWithoutDecorators = root => {
+    if (!root) return '';
+    const parts = [];
+    const walk = node => {
+      for (const child of (node.childNodes || [])) {
+        if (child.nodeType === 3) {
+          parts.push(String(child.textContent || ''));
+        } else if (child.nodeType === 1) {
+          if (child.matches?.(DECORATOR_CANDIDATE) && looksLikeChip(child)) continue;
+          if (child.tagName === 'BR') {
+            parts.push('\n');
+          } else {
+            walk(child);
+            if (BLOCK_TAGS.has(child.tagName)) parts.push('\n');
+          }
+        }
+      }
+    };
+    walk(root);
+    return parts.join('')
       .replace(/\u200B/g, '')
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
@@ -872,14 +918,21 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
 
     const ib = findMainComposerBox();
-    const anchor = findMountAnchor(ib);
-    if (!ib || !anchor) {
+    if (!ib) {
       hostEl?.remove();
       hostEl = null;
       return;
     }
 
-    if (!hostEl || !hostEl.isConnected || hostEl.parentElement !== anchor.container) {
+    // Fast path on steady-state ticks: avoid findMountAnchor/getComputedStyle when already mounted inside active composer
+    const alreadyMounted = Boolean(hostEl && hostEl.isConnected && ib.contains(hostEl));
+    if (!alreadyMounted) {
+      const anchor = findMountAnchor(ib);
+      if (!anchor) {
+        hostEl?.remove();
+        hostEl = null;
+        return;
+      }
       hostEl?.remove();
       hostEl = document.createElement('div');
       hostEl.id = 'agy-prompt-enhancer-host';
@@ -893,8 +946,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       force = true;
     }
 
-    const draftNow = readEditorText(ib);
-    const hasDraft = draftNow.length > 0;
+    const editor = findEditorEl(ib);
+    const hasDraft = hasEditorDraftText(editor);
 
     // Clear undo snapshot once user empties input or changes conversation
     if (undoSnapshot) {
@@ -1301,17 +1354,28 @@ export function startPromptEnhancerInjector({
     }
   };
 
+  let lastKnownPort = '';
+  let lastPortsScanAt = 0;
+  let cachedPorts = [];
+
   const discoverPages = async () => {
-    const { files, directPorts } = resolveDevToolsPortCandidates();
-    const ports = [];
-    const addPort = p => {
-      const s = String(p || '').trim();
-      if (/^\d{2,5}$/.test(s) && +s >= 1 && +s <= 65535 && !ports.includes(s)) ports.push(s);
-    };
-    for (const f of files) {
-      try { addPort(readFileSync(f, 'utf8').split(/\r?\n/)[0]); } catch {}
+    const now = Date.now();
+    if (!cachedPorts.length || now - lastPortsScanAt > 15_000) {
+      const { files, directPorts } = resolveDevToolsPortCandidates();
+      const ports = [];
+      const addPort = p => {
+        const s = String(p || '').trim();
+        if (/^\d{2,5}$/.test(s) && +s >= 1 && +s <= 65535 && !ports.includes(s)) ports.push(s);
+      };
+      if (lastKnownPort) addPort(lastKnownPort);
+      for (const f of files) {
+        try { addPort(readFileSync(f, 'utf8').split(/\r?\n/)[0]); } catch {}
+      }
+      for (const dp of directPorts) addPort(dp);
+      cachedPorts = ports;
+      lastPortsScanAt = now;
     }
-    for (const dp of directPorts) addPort(dp);
+    const ports = cachedPorts;
 
     if (!ports.length) {
       cdpState = 'missing_port';
@@ -1325,6 +1389,7 @@ export function startPromptEnhancerInjector({
       try {
         const res = await loopbackHttpJson(`http://127.0.0.1:${port}/json/list`, { timeoutMs: 2500 });
         if (!res.ok || !Array.isArray(res.data)) continue;
+        lastKnownPort = port;
         const pages = res.data.filter(t => {
           if (t?.type !== 'page' || !t.id || !t.url || !t.webSocketDebuggerUrl) return false;
           if (expectedOrigin) return isSameLoopbackOrigin(t.url, expectedOrigin);
@@ -1334,6 +1399,10 @@ export function startPromptEnhancerInjector({
         lastError = '';
         return pages;
       } catch (err) {
+        if (lastKnownPort === port) {
+          lastKnownPort = '';
+          lastPortsScanAt = 0;
+        }
         lastError = err?.message || 'CDP 端口连接失败';
       }
     }
@@ -1348,10 +1417,15 @@ export function startPromptEnhancerInjector({
     const curSettings = getSettings?.() || {};
     const settingsJson = JSON.stringify(curSettings);
 
-    const checkExpr = `Boolean(globalThis.${RUNTIME_GLOBAL} && globalThis.${RUNTIME_GLOBAL}.owner === ${JSON.stringify(INSTANCE_ID)} && !globalThis.${RUNTIME_GLOBAL}.disposed)`;
-    const installed = await evaluateInPage(entry, checkExpr, 3000);
+    // Single combined CDP roundtrip on steady state (avoids checkExpr + readContextSnapshot ping-pong)
+    const probeExpr = `(() => {
+      const r = globalThis.${RUNTIME_GLOBAL};
+      if (!r || r.owner !== ${JSON.stringify(INSTANCE_ID)} || r.disposed) return { installed: false };
+      return { installed: true, snap: r.readContextSnapshot() };
+    })()`;
+    const probe = await evaluateInPage(entry, probeExpr, 3000);
 
-    if (!installed) {
+    if (!probe?.installed) {
       const bootPayload = {
         owner: INSTANCE_ID,
         bindingName: BINDING_NAME,
@@ -1364,7 +1438,14 @@ export function startPromptEnhancerInjector({
       const installExpr = `(${pageInstallPromptEnhancerRuntime.toString()})(${JSON.stringify(bootPayload)})`;
       await evaluateInPage(entry, installExpr, 6000);
       entry.lastSettingsJson = settingsJson;
-    } else if (entry.lastSettingsJson !== settingsJson) {
+      const snap = await evaluateInPage(entry, `globalThis.${RUNTIME_GLOBAL}?.readContextSnapshot()`, 2500);
+      if (snap && typeof snap === 'object' && snap.hasComposer) {
+        lastActivePageSnapshot = snap;
+      }
+      return;
+    }
+
+    if (entry.lastSettingsJson !== settingsJson) {
       await evaluateInPage(
         entry,
         `globalThis.${RUNTIME_GLOBAL}?.updateConfig(${settingsJson})`,
@@ -1373,9 +1454,8 @@ export function startPromptEnhancerInjector({
       entry.lastSettingsJson = settingsJson;
     }
 
-    const snap = await evaluateInPage(entry, `globalThis.${RUNTIME_GLOBAL}?.readContextSnapshot()`, 2500);
-    if (snap && typeof snap === 'object' && snap.hasComposer) {
-      lastActivePageSnapshot = snap;
+    if (probe.snap && typeof probe.snap === 'object' && probe.snap.hasComposer) {
+      lastActivePageSnapshot = probe.snap;
     }
   };
 

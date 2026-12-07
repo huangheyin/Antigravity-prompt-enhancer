@@ -160,25 +160,37 @@ function readJsonBody(req, limit = 512 * 1024) {
   return new Promise((resolvePromise, rejectPromise) => {
     const chunks = [];
     let size = 0;
+    let settled = false;
+    const fail = (msg, statusCode) => {
+      if (settled) return;
+      settled = true;
+      const err = new Error(msg);
+      err.statusCode = statusCode;
+      rejectPromise(err);
+    };
     req.on('data', c => {
+      if (settled) return;
       size += c.length;
       if (size > limit) {
-        rejectPromise(new Error('请求体过大'));
+        fail('请求体过大', 413);
         req.destroy();
         return;
       }
       chunks.push(c);
     });
     req.on('end', () => {
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) return resolvePromise({});
+      if (!raw) { settled = true; return resolvePromise({}); }
       try {
-        resolvePromise(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        settled = true;
+        resolvePromise(parsed);
       } catch {
-        rejectPromise(new Error('JSON 解析失败'));
+        fail('JSON 解析失败', 400);
       }
     });
-    req.on('error', rejectPromise);
+    req.on('error', err => fail(err?.message || '读取请求失败', 400));
   });
 }
 
@@ -295,7 +307,7 @@ if (/^\d{2,5}$/.test(webPortRaw)) {
       const out = await handler(body);
       sendJson(res, 200, out ?? { ok: true });
     } catch (err) {
-      sendJson(res, 500, { ok: false, error: err?.message || 'Internal error' });
+      sendJson(res, err?.statusCode || 500, { ok: false, error: err?.message || 'Internal error' });
     }
   });
   httpServer.listen(port, '127.0.0.1', () => {

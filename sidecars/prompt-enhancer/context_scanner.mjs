@@ -109,15 +109,25 @@ export function getProductRoots(dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DAT
 // ---------------- Lightweight Protobuf Reader & SQLite Helper ----------------
 
 function decodeVarint(buf, pos) {
-  let result = 0n;
-  let shift = 0n;
+  let lo = 0;
+  let hi = 0;
   let i = pos;
-  while (i < buf.length) {
-    const b = BigInt(buf[i++]);
-    result |= (b & 0x7fn) << shift;
-    if ((b & 0x80n) === 0n) return [Number(result), i];
-    shift += 7n;
-    if (shift > 63n) break;
+  const len = buf.length;
+  for (let shift = 0; shift < 28 && i < len; shift += 7) {
+    const b = buf[i++];
+    lo |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return [lo >>> 0, i];
+  }
+  if (i >= len) throw new Error('Truncated varint');
+  // Bytes 5..9: combine without BigInt allocations for all fields up to 53-bit safe integers
+  const b4 = buf[i++];
+  lo |= (b4 & 0x0f) << 28;
+  hi = (b4 & 0x7f) >>> 4;
+  if ((b4 & 0x80) === 0) return [(hi * 0x100000000) + (lo >>> 0), i];
+  for (let shift = 3; shift < 35 && i < len; shift += 7) {
+    const b = buf[i++];
+    hi |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return [(hi * 0x100000000) + (lo >>> 0), i];
   }
   throw new Error('Truncated varint');
 }
@@ -277,7 +287,14 @@ function getProjectDirs(productRoots = getProductRoots()) {
   return dirs;
 }
 
+const projectsMapCache = new Map(); // rootsKey -> { at, data }
+
 function loadProjectsMap(productRoots = getProductRoots()) {
+  const cacheKey = productRoots.join('|');
+  const now = Date.now();
+  const cached = projectsMapCache.get(cacheKey);
+  if (cached && now - cached.at < 5000) return cached.data;
+
   const byId = new Map();
   const list = [];
   for (const pDir of getProjectDirs(productRoots)) {
@@ -299,7 +316,9 @@ function loadProjectsMap(productRoots = getProductRoots()) {
       } catch {}
     }
   }
-  return { byId, list };
+  const res = { byId, list };
+  setBoundedCache(projectsMapCache, cacheKey, { at: now, data: res });
+  return res;
 }
 
 function readConvWorkspaceFromLocalDb(convId, projectsById, productRoots = getProductRoots()) {
@@ -518,6 +537,8 @@ function detectTechStackAndRules(wsPath) {
   };
 }
 
+const SUBPROJECT_MARKERS = new Set(['package.json', 'plugin.json', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'pom.xml']);
+
 function scanDirectoryIndex(wsPath) {
   const now = Date.now();
   const cached = workspaceIndexCache.get(wsPath);
@@ -525,6 +546,7 @@ function scanDirectoryIndex(wsPath) {
 
   const treeLines = [];
   const allFiles = [];
+  const subProjectDirs = [];
   let topEntries = [];
   try {
     topEntries = readdirSync(wsPath, { withFileTypes: true })
@@ -534,49 +556,76 @@ function scanDirectoryIndex(wsPath) {
     return { at: now, treeLines: [], allFiles: [], techStack: '', projectRules: '', testCommand: '' };
   }
 
-  for (const entry of topEntries.slice(0, 32)) {
-    if (entry.isDirectory()) {
-      let subNames = [];
-      try {
-        const subs = readdirSync(join(wsPath, entry.name), { withFileTypes: true }).filter(s => !IGNORED_DIRS.has(s.name));
-        subNames = subs.slice(0, 8).map(s => (s.isDirectory() ? `${s.name}/` : s.name));
-        if (subs.length > 8) subNames.push(`+${subs.length - 8}`);
-      } catch {}
-      treeLines.push(`${entry.name}/${subNames.length ? ` (${subNames.join(', ')})` : ''}`);
-    } else {
-      treeLines.push(entry.name);
-    }
-  }
-
-  const walk = (dir, depth) => {
+  const walk = (dir, depth, relPrefix) => {
     if (depth > 4 || allFiles.length >= 450) return;
     let items = [];
     try { items = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (depth === 1) {
+      let hasMarker = false;
+      for (const it of items) {
+        if (!hasMarker && it.isFile() && SUBPROJECT_MARKERS.has(it.name)) {
+          hasMarker = true;
+          break;
+        }
+      }
+      if (hasMarker && subProjectDirs.length < 6) subProjectDirs.push(relPrefix);
+    }
     for (const it of items) {
       if (allFiles.length >= 450) break;
       if (IGNORED_DIRS.has(it.name)) continue;
       const full = join(dir, it.name);
-      if (it.isDirectory()) walk(full, depth + 1);
+      const rel = relPrefix ? `${relPrefix}/${it.name}` : it.name;
+      if (it.isDirectory()) walk(full, depth + 1, rel);
       else if (it.isFile()) {
         const ext = extname(it.name).toLowerCase();
         if (IGNORED_EXTS.has(ext) || IGNORED_BASENAMES.has(it.name.toLowerCase())) continue;
-        allFiles.push(relative(wsPath, full).replace(/\\/g, '/'));
+        allFiles.push(rel);
       }
     }
   };
-  walk(wsPath, 0);
+
+  for (let i = 0; i < topEntries.length; i++) {
+    const entry = topEntries[i];
+    const full = join(wsPath, entry.name);
+    if (entry.isDirectory()) {
+      let subNames = [];
+      let subEntries = [];
+      try { subEntries = readdirSync(full, { withFileTypes: true }).filter(s => !IGNORED_DIRS.has(s.name)); } catch {}
+      if (i < 32) {
+        subNames = subEntries.slice(0, 8).map(s => (s.isDirectory() ? `${s.name}/` : s.name));
+        if (subEntries.length > 8) subNames.push(`+${subEntries.length - 8}`);
+        treeLines.push(`${entry.name}/${subNames.length ? ` (${subNames.join(', ')})` : ''}`);
+      }
+      let hasMarker = false;
+      for (const s of subEntries) {
+        if (allFiles.length < 450) {
+          const sFull = join(full, s.name);
+          const sRel = `${entry.name}/${s.name}`;
+          if (s.isDirectory()) walk(sFull, 2, sRel);
+          else if (s.isFile()) {
+            if (!hasMarker && SUBPROJECT_MARKERS.has(s.name)) hasMarker = true;
+            const ext = extname(s.name).toLowerCase();
+            if (!IGNORED_EXTS.has(ext) && !IGNORED_BASENAMES.has(s.name.toLowerCase())) allFiles.push(sRel);
+          }
+        } else if (!hasMarker && s.isFile() && SUBPROJECT_MARKERS.has(s.name)) {
+          hasMarker = true;
+        }
+      }
+      if (hasMarker && subProjectDirs.length < 6) subProjectDirs.push(entry.name);
+    } else if (entry.isFile()) {
+      if (i < 32) treeLines.push(entry.name);
+      const ext = extname(entry.name).toLowerCase();
+      if (!IGNORED_EXTS.has(ext) && !IGNORED_BASENAMES.has(entry.name.toLowerCase())) allFiles.push(entry.name);
+    }
+  }
 
   let { techStack, projectRules, testCommand } = detectTechStackAndRules(wsPath);
   const subProjects = [];
-  for (const entry of topEntries) {
-    if (!entry.isDirectory() || subProjects.length >= 6) continue;
-    const sub = join(wsPath, entry.name);
-    if (['package.json', 'plugin.json', 'pyproject.toml', 'requirements.txt', 'Cargo.toml', 'go.mod', 'pom.xml'].some(f => existsSync(join(sub, f)))) {
-      const info = detectTechStackAndRules(sub);
-      subProjects.push(`${entry.name}/ [${info.techStack}]`);
-      if (!projectRules && info.projectRules) projectRules = `${entry.name}/${info.projectRules}`;
-      if (!testCommand && info.testCommand) testCommand = info.testCommand;
-    }
+  for (const dirName of subProjectDirs) {
+    const info = detectTechStackAndRules(join(wsPath, dirName));
+    subProjects.push(`${dirName}/ [${info.techStack}]`);
+    if (!projectRules && info.projectRules) projectRules = `${dirName}/${info.projectRules}`;
+    if (!testCommand && info.testCommand) testCommand = info.testCommand;
   }
   if (subProjects.length) {
     const rootGeneric = techStack === '通用代码/文档工作区';

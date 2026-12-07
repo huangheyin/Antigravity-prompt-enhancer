@@ -277,10 +277,13 @@ export async function enhanceViaAntigravityBuiltin({
     }
 
     const deadline = Date.now() + timeoutMs;
+    const pollIntervals = [160, 260, 380];
+    let pollIdx = 0;
     let seenRunning = conv?.state?.runState === 'RUN_STATE_RUNNING';
     while (Date.now() < deadline) {
       if (signal?.aborted) throw apiError('ENHANCE_CANCELED');
-      await new Promise(r => setTimeout(r, 380));
+      const stepMs = pollIntervals[Math.min(pollIdx++, pollIntervals.length - 1)];
+      await new Promise(r => setTimeout(r, stepMs));
       if (signal?.aborted) throw apiError('ENHANCE_CANCELED');
 
       const stRes = await loopbackHttpJson(`${baseUrl}/GetConversation`, { method: 'POST', headers, body: { conversationId: tempConvId }, timeoutMs: 2500 }).catch(() => null);
@@ -420,10 +423,81 @@ function formatScopedMeta(ctx, en) {
   return lines;
 }
 
+const WISHFUL_LEVERS = {
+  en: {
+    researchLead: (ws, g) => `Audit${ws} for: ${g} — skip surface summaries and pinpoint where 10x–100x gains, major code deletion, and hidden failures live:`,
+    execLead: (ws, g) => `Execute${ws}: ${g}. Push past safe incremental patches and solve it from first principles:`,
+    bugfix: [
+      '- **Turn Every Bug Into a Property Test**: Extract general algebraic/behavioral invariants (round-trip, idempotency, monotonicity, boundary/concurrency safety) into property-based tests so the entire bug class stays dead.',
+      '- **Implicit Invariants (Prove or Counterexample)**: Surface every unstated assumption across the failing path and its siblings; prove each holds across all paths or construct a concrete counterexample and fix it.',
+      '- **Delete Bloat & Cut Overhead (Zero Breakage)**: Strip dead branches and redundant wrappers around the fix while keeping every public API and existing test green.',
+    ],
+    ui: [
+      '- **Delete Half the Bloat, Break Nothing**: Ruthlessly strip redundant UI state, duplicated styling, and glue code while keeping 100% of user-visible behavior, layouts, and contracts intact.',
+      '- **Turn Every Bug Into a Property Test**: Lock down state transitions, keyboard/pointer edge cases, and DOM invariants with property-based checks rather than brittle single snapshots.',
+      '- **Implicit Invariants (Prove or Counterexample)**: Audit async race conditions, stale closures, theme/focus states, and cleanup lifecycles—prove they hold or expose a counterexample and eliminate it.',
+    ],
+    default: [
+      '- **10x–100x Speed & ≥1/3 Lower Footprint**: Attack algorithmic complexity, data structures, hot loops, I/O, and allocations directly; benchmark before and after to verify the order-of-magnitude delta.',
+      '- **Delete Half the Bloat, Break Nothing**: Ruthlessly strip redundant abstractions, duplicate helpers, and dead code while keeping every public API, data contract, and observable behavior 100% intact.',
+      '- **Turn Every Bug Into a Property Test**: Lock down touched behaviors and edge cases with property-based tests (round-trip, idempotency, ordering, concurrency invariants), not just one-off examples.',
+      '- **Implicit Invariants (Prove or Counterexample)**: Enumerate unstated assumptions across state transitions, races, inputs, and cleanup lifecycles; prove each holds or construct a counterexample and fix it.',
+    ],
+  },
+  zh: {
+    researchLead: (ws, g) => `围绕${ws || '当前项目'}深入剖析：${g}。不要停留在表层说明，直接挖出可实现数量级优化、大段冗余可删以及潜藏反例的关键位置：`,
+    execLead: (ws, g) => `在${ws || '当前项目'}中完成：${g}。跳过保守的局部修补，直接按极限工程标准落地：`,
+    bugfix: [
+      '- **把修过的每个 Bug 变成属性测试**：不要只补单点样例；把缺陷根因抽象成通用性质（往返一致性、幂等性、单调性、边界穷举、并发安全），写成属性测试永久锁死整类问题。',
+      '- **找出所有隐式不变量（证明或找出反例）**：梳理故障链路及其兄弟路径中所有未明文校验的隐含前提（状态迁移、竞态、空值/编码、资源生命周期），逐条严格证明或直接构造反例将其击穿并修复。',
+      '- **删掉冗余且绝不弄坏**：顺手清理修复区域内的死分支与重复胶水代码，保持公共 API、外部行为与现有测试 100% 全绿无破坏。',
+    ],
+    ui: [
+      '- **删掉一半冗余代码，什么都别弄坏**：无情精简交互链路中的重复状态、冗余样式与过渡胶水（目标大幅砍掉多余复杂度），同时保证所有界面表现、交互快捷键与现有测试 100% 等价。',
+      '- **把边界缺陷转成属性测试**：用覆盖状态迁移、快速连点/并发异步、空输入与主题切换的属性测试锁死交互逻辑，不满足于单次手工点验。',
+      '- **找出所有隐式不变量（证明或找出反例）**：重点排查异步竞态、DOM 卸载清理、焦点/选区与并发状态同步假设，证明其恒成立或构造反例直接根除。',
+    ],
+    default: [
+      '- **让它快 100 倍 / 内存降 ≥1/3**：直接从算法复杂度、数据结构、热路径、I/O 与内存分配入手做数量级重构，先测基线再以改造前后实测数据验证收益。',
+      '- **删掉一半冗余代码，什么都别弄坏**：无情清除过度抽象、重复实现与死分支，大幅压缩代码体积，同时保证公共接口、数据契约与外部行为 100% 等价且测试全绿。',
+      '- **把修过的每个 Bug 变成属性测试**：用覆盖通用不变量（往返一致性、幂等性、有序性、边界与并发安全）的属性测试锁死核心逻辑与沿途缺陷，不满足于单点样例断言。',
+      '- **找出所有隐式不变量（证明或找出反例）**：梳理上述链路中所有未显式校验的隐含假设，严格证明它们恒成立或构造具体反例并在本次彻底修掉。',
+    ],
+  },
+};
+
+const STRUCTURED_SECTIONS = {
+  en: {
+    bugfix: { head: '### Bug & Symptom', scope: '### Suspected Scope & Call Chain', req: '### Root-Cause Fix & Verification', items: [
+      '1. Reproduce or trace the failing call chain in the files above before editing—no speculative patches.',
+      '2. Apply a minimal, targeted fix aligned with existing error-handling and state conventions.',
+      '3. Audit sibling paths for the same edge case and add/run regression tests to prove the fix.',
+    ] },
+    structured: { head: '### Task Objective', scope: '### Workspace Context & Scope', req: '### Requirements & Constraints', items: [
+      '1. Reuse existing helpers, architecture conventions, and dependencies—avoid unnecessary packages.',
+      '2. Handle edge cases, error paths, and backward compatibility cleanly.',
+      '3. Verify the result with relevant build, syntax, or unit tests.',
+    ] },
+  },
+  zh: {
+    bugfix: { head: '### 异常现象与目标', scope: '### 疑似定位与排查链路', req: '### 根因修复与回归验证', items: [
+      '1. 先结合上述文件复现或梳理完整调用链，定位根本原因后再动手，避免盲目打补丁；',
+      '2. 采用最小侵入方案修复问题，保持与现有接口、状态及异常处理风格一致；',
+      '3. 顺带排查兄弟路径是否存在同类边界隐患，并补充或运行回归测试验证修复生效。',
+    ] },
+    structured: { head: '### 任务目标', scope: '### 工作区上下文定位', req: '### 实施要求与约束', items: [
+      '1. 充分复用工作区现有工具函数、架构约定与依赖，不引入不必要的外部包；',
+      '2. 完善边界条件与异常兜底处理，确保改动清晰可维护；',
+      '3. 完成后运行对应的构建、语法检查或单元测试验证结果。',
+    ] },
+  },
+};
+
 export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRules = '', ctx }) {
   const kind = style === 'bugfix' ? 'bugfix' : inferTaskKind(rawBody);
   const domain = inferTaskDomain(rawBody, style);
   const en = !/[\u4e00-\u9fa5]/.test(rawBody) && /[a-zA-Z]{2,}/.test(rawBody);
+  const lang = en ? 'en' : 'zh';
   const cleanGoal = rawBody.replace(/[。！!.]+$/, '');
   const wsZh = ctx?.hasWorkspace ? `当前工作区 \`${ctx.workspaceLabel}\`${ctx.techStack ? `（${ctx.techStack}）` : ''}` : '';
   const wsEn = ctx?.hasWorkspace ? ` in workspace \`${ctx.workspaceLabel}\`${ctx.techStack ? ` (${ctx.techStack})` : ''}` : '';
@@ -445,56 +519,18 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
   }
 
   if (style === 'wishful') {
-    const lines = [];
-    if (en) {
-      lines.push(domain === 'research'
-        ? `Audit${wsEn} for: ${cleanGoal} — skip surface summaries and pinpoint where 10x–100x gains, major code deletion, and hidden failures live:`
-        : `Execute${wsEn}: ${cleanGoal}. Push past safe incremental patches and solve it from first principles:`);
-      if (domain === 'bugfix') {
-        lines.push('- **Turn Every Bug Into a Property Test**: Extract general algebraic/behavioral invariants (round-trip, idempotency, monotonicity, boundary/concurrency safety) into property-based tests so the entire bug class stays dead.');
-        lines.push('- **Implicit Invariants (Prove or Counterexample)**: Surface every unstated assumption across the failing path and its siblings; prove each holds across all paths or construct a concrete counterexample and fix it.');
-        lines.push('- **Delete Bloat & Cut Overhead (Zero Breakage)**: Strip dead branches and redundant wrappers around the fix while keeping every public API and existing test green.');
-      } else if (domain === 'ui') {
-        lines.push('- **Delete Half the Bloat, Break Nothing**: Ruthlessly strip redundant UI state, duplicated styling, and glue code while keeping 100% of user-visible behavior, layouts, and contracts intact.');
-        lines.push('- **Turn Every Bug Into a Property Test**: Lock down state transitions, keyboard/pointer edge cases, and DOM invariants with property-based checks rather than brittle single snapshots.');
-        lines.push('- **Implicit Invariants (Prove or Counterexample)**: Audit async race conditions, stale closures, theme/focus states, and cleanup lifecycles—prove they hold or expose a counterexample and eliminate it.');
-      } else {
-        lines.push('- **10x–100x Speed & ≥1/3 Lower Footprint**: Attack algorithmic complexity, data structures, hot loops, I/O, and allocations directly; benchmark before and after to verify the order-of-magnitude delta.');
-        lines.push('- **Delete Half the Bloat, Break Nothing**: Ruthlessly strip redundant abstractions, duplicate helpers, and dead code while keeping every public API, data contract, and observable behavior 100% intact.');
-        lines.push('- **Turn Every Bug Into a Property Test**: Lock down touched behaviors and edge cases with property-based tests (round-trip, idempotency, ordering, concurrency invariants), not just one-off examples.');
-        lines.push('- **Implicit Invariants (Prove or Counterexample)**: Enumerate unstated assumptions across state transitions, races, inputs, and cleanup lifecycles; prove each holds or construct a counterexample and fix it.');
-      }
-      lines.push(...metaLines);
-      if (customRules) lines.push(`- **Extra Constraints**: ${customRules}`);
-      return lines.join('\n');
-    }
-
-    lines.push(domain === 'research'
-      ? `围绕${wsZh || '当前项目'}深入剖析：${cleanGoal}。不要停留在表层说明，直接挖出可实现数量级优化、大段冗余可删以及潜藏反例的关键位置：`
-      : `在${wsZh || '当前项目'}中完成：${cleanGoal}。跳过保守的局部修补，直接按极限工程标准落地：`);
-    if (domain === 'bugfix') {
-      lines.push('- **把修过的每个 Bug 变成属性测试**：不要只补单点样例；把缺陷根因抽象成通用性质（往返一致性、幂等性、单调性、边界穷举、并发安全），写成属性测试永久锁死整类问题。');
-      lines.push('- **找出所有隐式不变量（证明或找出反例）**：梳理故障链路及其兄弟路径中所有未明文校验的隐含前提（状态迁移、竞态、空值/编码、资源生命周期），逐条严格证明或直接构造反例将其击穿并修复。');
-      lines.push('- **删掉冗余且绝不弄坏**：顺手清理修复区域内的死分支与重复胶水代码，保持公共 API、外部行为与现有测试 100% 全绿无破坏。');
-    } else if (domain === 'ui') {
-      lines.push('- **删掉一半冗余代码，什么都别弄坏**：无情精简交互链路中的重复状态、冗余样式与过渡胶水（目标大幅砍掉多余复杂度），同时保证所有界面表现、交互快捷键与现有测试 100% 等价。');
-      lines.push('- **把边界缺陷转成属性测试**：用覆盖状态迁移、快速连点/并发异步、空输入与主题切换的属性测试锁死交互逻辑，不满足于单次手工点验。');
-      lines.push('- **找出所有隐式不变量（证明或找出反例）**：重点排查异步竞态、DOM 卸载清理、焦点/选区与并发状态同步假设，证明其恒成立或构造反例直接根除。');
-    } else {
-      lines.push('- **让它快 100 倍 / 内存降 ≥1/3**：直接从算法复杂度、数据结构、热路径、I/O 与内存分配入手做数量级重构，先测基线再以改造前后实测数据验证收益。');
-      lines.push('- **删掉一半冗余代码，什么都别弄坏**：无情清除过度抽象、重复实现与死分支，大幅压缩代码体积，同时保证公共接口、数据契约与外部行为 100% 等价且测试全绿。');
-      lines.push('- **把修过的每个 Bug 变成属性测试**：用覆盖通用不变量（往返一致性、幂等性、有序性、边界与并发安全）的属性测试锁死核心逻辑与沿途缺陷，不满足于单点样例断言。');
-      lines.push('- **找出所有隐式不变量（证明或找出反例）**：梳理上述链路中所有未显式校验的隐含假设，严格证明它们恒成立或构造具体反例并在本次彻底修掉。');
-    }
-    lines.push(...metaLines);
-    if (customRules) lines.push(`- **附加约束**：${customRules}`);
-    return lines.join('\n');
+    const copy = WISHFUL_LEVERS[lang];
+    const lead = domain === 'research' ? copy.researchLead(en ? wsEn : wsZh, cleanGoal) : copy.execLead(en ? wsEn : wsZh, cleanGoal);
+    const body = copy[domain] || copy.default;
+    return [lead, ...body, ...metaLines, ...(customRules ? [en ? `- **Extra Constraints**: ${customRules}` : `- **附加约束**：${customRules}`] : [])].join('\n');
   }
 
-  if (style === 'bugfix' || kind === 'bugfix') {
-    const lines = [en ? '### Bug & Symptom' : '### 异常现象与目标', rawBody, ''];
+  if (style === 'bugfix' || style === 'structured' || kind === 'bugfix') {
+    const modeKey = (style === 'bugfix' || (style !== 'structured' && kind === 'bugfix')) ? 'bugfix' : 'structured';
+    const tpl = STRUCTURED_SECTIONS[lang][modeKey];
+    const lines = [tpl.head, rawBody, ''];
     if (ctx?.hasWorkspace || metaLines.length) {
-      lines.push(en ? '### Suspected Scope & Call Chain' : '### 疑似定位与排查链路');
+      lines.push(tpl.scope);
       if (ctx?.hasWorkspace) {
         lines.push(en
           ? `- **Workspace**: \`${ctx.workspaceLabel}\`${ctx.techStack ? ` (${ctx.techStack})` : ''} (\`${ctx.workspacePath}\`)`
@@ -502,46 +538,11 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
       }
       lines.push(...metaLines, '');
     }
-    lines.push(en ? '### Root-Cause Fix & Verification' : '### 根因修复与回归验证');
-    lines.push(...(en ? [
-      '1. Reproduce or trace the failing call chain in the files above before editing—no speculative patches.',
-      '2. Apply a minimal, targeted fix aligned with existing error-handling and state conventions.',
-      '3. Audit sibling paths for the same edge case and add/run regression tests to prove the fix.',
-    ] : [
-      '1. 先结合上述文件复现或梳理完整调用链，定位根本原因后再动手，避免盲目打补丁；',
-      '2. 采用最小侵入方案修复问题，保持与现有接口、状态及异常处理风格一致；',
-      '3. 顺带排查兄弟路径是否存在同类边界隐患，并补充或运行回归测试验证修复生效。',
-    ]));
+    lines.push(tpl.req, ...tpl.items);
     if (customRules) lines.push(en ? `4. Extra constraints: ${customRules}` : `4. 附加约束：${customRules}`);
     return lines.join('\n');
   }
 
-  if (style === 'structured') {
-    const lines = [en ? '### Task Objective' : '### 任务目标', rawBody, ''];
-    if (ctx?.hasWorkspace || metaLines.length) {
-      lines.push(en ? '### Workspace Context & Scope' : '### 工作区上下文定位');
-      if (ctx?.hasWorkspace) {
-        lines.push(en
-          ? `- **Workspace**: \`${ctx.workspaceLabel}\`${ctx.techStack ? ` (${ctx.techStack})` : ''} (\`${ctx.workspacePath}\`)`
-          : `- **所属工作区**：${wsZh}（路径：\`${ctx.workspacePath}\`）`);
-      }
-      lines.push(...metaLines, '');
-    }
-    lines.push(en ? '### Requirements & Constraints' : '### 实施要求与约束');
-    lines.push(...(en ? [
-      '1. Reuse existing helpers, architecture conventions, and dependencies—avoid unnecessary packages.',
-      '2. Handle edge cases, error paths, and backward compatibility cleanly.',
-      '3. Verify the result with relevant build, syntax, or unit tests.',
-    ] : [
-      '1. 充分复用工作区现有工具函数、架构约定与依赖，不引入不必要的外部包；',
-      '2. 完善边界条件与异常兜底处理，确保改动清晰可维护；',
-      '3. 完成后运行对应的构建、语法检查或单元测试验证结果。',
-    ]));
-    if (customRules) lines.push(en ? `4. Extra constraints: ${customRules}` : `4. 附加约束：${customRules}`);
-    return lines.join('\n');
-  }
-
-  // Default balanced style
   const bullets = [...metaLines];
   if (!files.length && ctx?.hasWorkspace) {
     bullets.unshift(en

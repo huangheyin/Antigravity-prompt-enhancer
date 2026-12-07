@@ -823,3 +823,63 @@ test('property: parsePbFields fuzz survival, cleanEnhancedOutput idempotency, an
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test('property: 64-bit/53-bit varint decoding parity & zero-clone DOM draft detection invariants', () => {
+  // Verify 53-bit / multi-byte varint boundary values encode & parse identically in parsePbFields
+  const encodeVar = (n) => {
+    const out = [];
+    let v = BigInt(n);
+    do {
+      let b = Number(v & 0x7fn);
+      v >>= 7n;
+      if (v > 0n) b |= 0x80;
+      out.push(b);
+    } while (v > 0n);
+    return Buffer.from(out);
+  };
+  for (const val of [0, 1, 127, 128, 16383, 16384, 0x7fffffff, 0xffffffff, 0x1ffffffffffff]) {
+    const tag = encodeVar((7 << 3) | 0);
+    const enc = encodeVar(val);
+    const parsed = parsePbFields(Buffer.concat([tag, enc]));
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0][0], 7);
+    assert.equal(parsed[0][1], 0);
+    assert.equal(parsed[0][2], val);
+  }
+
+  // Verify zero-clone fragmentTextWithoutDecorators handles deep blocks, BR, ZWSP, and nested decorators identically across 100 random DOM trees
+  const { doc, win } = createDomSandbox();
+  const g = { document: doc, window: win, location: { pathname: '/', hash: '', search: '' }, navigator: { language: 'zh-CN' }, getComputedStyle: () => ({ display: 'flex', backgroundColor: 'rgb(20,20,20)' }), setInterval: () => 1, clearInterval: () => {}, setTimeout, clearTimeout, Event: class {}, KeyboardEvent: class {}, DataTransfer: class {}, ClipboardEvent: class {} };
+  const fn = new Function('globalThis', 'document', 'window', 'location', 'navigator', 'getComputedStyle', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Event', 'KeyboardEvent', 'DataTransfer', 'ClipboardEvent',
+    `return (${pageInstallPromptEnhancerRuntime.toString()})({ owner: 'pbt3', bindingName: '__none', runtimeGlobal: '__pePbt3', initialSettings: { enabled: false }, stylesCatalog: [] });`);
+  fn(g, doc, win, g.location, g.navigator, g.getComputedStyle, g.setInterval, g.clearInterval, setTimeout, clearTimeout, g.Event, g.KeyboardEvent, g.DataTransfer, g.ClipboardEvent);
+  const dbg = g.__pePbt3.__peDebug;
+
+  const rng = makeSeededRng(0x77778888);
+  for (let i = 0; i < 100; i++) {
+    const ib = doc.createElement('div');
+    ib.setAttribute('data-testid', 'agent-input-box');
+    const ed = doc.createElement('div');
+    ed.setAttribute('contenteditable', 'true');
+    ib.appendChild(ed);
+
+    for (let c = 0; c < 1 + (i % 5); c++) {
+      const chip = doc.createElement('span');
+      chip.setAttribute('data-lexical-decorator', 'true');
+      const p = doc.createElement('p');
+      p.textContent = `cloud_${c}.xlsx`;
+      chip.appendChild(p);
+      ed.appendChild(chip);
+      ed.appendChild(doc.createTextNode(rng() > 0.5 ? '\u200B  ' : ' \n'));
+    }
+    assert.equal(dbg.readEditorText(ib), '');
+
+    const p1 = doc.createElement('p');
+    p1.textContent = `lineA_${i}`;
+    p1.appendChild(doc.createElement('br'));
+    p1.appendChild(doc.createTextNode(`lineB_${i}`));
+    ed.appendChild(p1);
+    assert.equal(dbg.readEditorText(ib), `lineA_${i}\nlineB_${i}`);
+  }
+  g.__pePbt3.dispose();
+});
