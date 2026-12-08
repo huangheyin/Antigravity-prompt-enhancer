@@ -43,6 +43,14 @@ export const STYLE_PRESETS = [
     desc: '土豆姐（@poteto）许愿式指令：10x–100x 性能与 -1/3 内存、删半代码零破坏、缺陷全转属性测试、隐式不变量证明或找反例；直接高压逼出架构级最优解。',
     descEn: '@poteto-style delusional prompting: demand 10x–100x speed & 1/3 less memory, cut half the bloat without breaking anything, turn every bug into a property test, and prove or counterexample implicit invariants.',
   },
+  {
+    id: 'encourage',
+    label: '🌱 鼓励探索',
+    labelEn: '🌱 Encourage',
+    shortLabel: '鼓励',
+    desc: '鼓励式教育风格：充分信任、放手探索，引导从零重新设计与突破习以为常的限制，鼓励自主研究、实验与举一反三，并要求以实测「工程优化报告」交付可验证的惊喜成果。',
+    descEn: 'Encouragement-driven: trust the agent, invite from-scratch redesign and bold experiments, let it pick the most valuable direction, and require a measured engineering report as proof.',
+  },
 ];
 
 export const API_PROVIDER_PRESETS = [

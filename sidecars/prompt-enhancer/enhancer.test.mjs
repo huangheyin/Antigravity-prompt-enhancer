@@ -170,7 +170,7 @@ test('payload builder embeds draft and context; local template references matche
   assert.match(systemPrompt, /严禁使用.*XML/);
   assert.match(userMessage, /<raw_draft>\n加个重试\n<\/raw_draft>/);
   assert.match(userMessage, /src\/a\.ts/);
-  for (const style of ['balanced', 'structured', 'bugfix', 'concise', 'wishful']) {
+  for (const style of ['balanced', 'structured', 'bugfix', 'concise', 'wishful', 'encourage']) {
     const out = enhanceViaLocalTemplate({ rawBody: '接口偶发报错', style, ctx });
     assert.match(out, /src\/a\.ts/, style);
 
@@ -196,6 +196,40 @@ test('payload builder embeds draft and context; local template references matche
   assert.match(wishEn, /Delete Half the Bloat/);
   assert.match(wishEn, /Property Test/);
   assert.match(wishEn, /Implicit Invariants/);
+});
+
+test('encourage style trusts the agent, asks from-scratch questions and demands a measured report', () => {
+  const enc = STYLE_PRESETS.find(s => s.id === 'encourage');
+  assert.ok(enc, 'encourage preset must exist');
+  assert.equal(enc.shortLabel, '鼓励');
+  assert.equal(sanitizeSettings({ style: 'encourage' }).style, 'encourage');
+
+  const ctx = {
+    hasWorkspace: true, workspacePath: '/w', workspaceLabel: 'w', techStack: 'Node.js',
+    treeLines: ['src/'], matchedFiles: ['src/mcp.ts'], gitDirtyFiles: [], projectRules: '', testCommand: 'npm test', recentTurns: [],
+  };
+  const { systemPrompt, userMessage } = buildPromptEnhancerPayload({ rawBody: '重新设计小红书 MCP', style: 'encourage', ctx });
+  assert.match(systemPrompt, /鼓励式/);
+  assert.match(systemPrompt, /从零/);
+  assert.match(systemPrompt, /工程优化报告/);
+  assert.match(systemPrompt, /禁止空洞吹捧/);
+  assert.match(systemPrompt, /严禁臆造/);
+  assert.match(userMessage, /src\/mcp\.ts/);
+
+  const zh = enhanceViaLocalTemplate({ rawBody: '重新设计小红书 MCP', style: 'encourage', ctx });
+  assert.match(zh, /我相信以你的能力/);
+  assert.match(zh, /从零重新思考/);
+  assert.match(zh, /工程优化报告/);
+  assert.match(zh, /现有测试全部通过/);
+  assert.match(zh, /src\/mcp\.ts/);
+  assert.match(zh, /npm test/);
+  assert.ok(!/快 100 倍|属性测试/.test(zh), 'encourage must not borrow wishful hard levers');
+
+  const en = enhanceViaLocalTemplate({ rawBody: 'redesign the search pipeline', style: 'encourage', ctx, customRules: 'keep it small' });
+  assert.ok(!/[\u4e00-\u9fa5]/.test(en), 'English encourage output must stay in English');
+  assert.match(en, /Rethink From Scratch/);
+  assert.match(en, /Engineering Optimization Report/);
+  assert.match(en, /keep it small/);
 });
 
 test('wishful style is selectable and translates into a high-agency delusional prompt', () => {

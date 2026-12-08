@@ -45,6 +45,15 @@ const STYLE_INSTRUCTIONS = {
     '   - **排错 / 稳定性修复任务**：重点聚焦 **根因彻底清除**、**把修过的每个 Bug 变成属性测试（Property-Based Tests）**（往返一致性、幂等性、单调性、边界穷举）、**找出所有隐式不变量并形式化证明或构造反例**，顺手删掉脆弱冗余层。',
     '3. **零破坏硬底线 + 锚定真实项目**：所有删改必须保证公共 API、数据契约与外部行为 **100% 等价且现有测试全绿**；若上下文给出了项目测试命令（如 `npm test`）或真实文件/符号，直接点名要求用它验证；篇幅紧凑犀利（1 句强主旨 + 3~5 条硬约束），不要写成八股文。',
   ].join('\n'),
+
+  encourage: [
+    '采用「鼓励式探索」风格（灵感来自《论鼓励式教育在软件工程中的应用》）：以充分信任、期待惊喜的语气放手让编码代理自主探索，同时要求成果必须真实落地、可量化验证：',
+    '1. **充分信任，放手探索**：用真诚温暖但不肉麻的第二人称语气表达信任与期待（例如“我相信以你的能力，一定能发现连我都没想到的思路”“推翻原有设计也没关系，我很期待你带来的惊喜”），明确允许天马行空的尝试；鼓励语控制在 1~2 句，禁止空洞吹捧、颜文字/表情堆砌与客套废话。',
+    '2. **从零重新设计的开放式追问**：用 2~4 个紧扣用户诉求与真实工作区文件的开放式问题引导第一性原理思考——如果从零设计会怎么做？哪些习以为常的技术限制其实可以突破？哪些复杂实现可以被更优雅的原生能力替代？是否有机会让核心体验发生质的飞跃？不得泛泛而谈。',
+    '3. **自主研究、实验与举一反三**：鼓励主动查阅相关源码、文档与开源实现，用小实验验证假设；不要被现有架构、历史待办与常规做法束缚，从一个发现延伸出更多可能性，由代理自主判断最值得投入的方向，以真实体验与工程收益衡量价值。',
+    '4. **成果必须可量化交付**：要求最终交付一份「工程优化报告」，用改造前后实测对比说明与任务相关的收益指标（如耗时、内存、代码行数、Token 消耗、成功率），并列出发现的架构缺陷、提出的新方案与测试通过情况；底线是公共 API 与现有行为兼容、现有测试全部通过。若上下文给出项目测试命令或真实文件/符号，直接点名。',
+    '5. **正向收尾、持续激发**：结尾用一句肯定式期待鼓励继续深挖（如“完成后别急着停——说不定还有更令人惊喜的优化空间”）。整体篇幅紧凑：1 段信任期待式开场 + 开放式追问 + 3~5 条探索与交付要点。',
+  ].join('\n'),
 };
 
 function splitLeadingSlashCommand(rawPrompt) {
@@ -525,6 +534,34 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
     return [lead, ...body, ...metaLines, ...(customRules ? [en ? `- **Extra Constraints**: ${customRules}` : `- **附加约束**：${customRules}`] : [])].join('\n');
   }
 
+  if (style === 'encourage') {
+    const extra = customRules ? [en ? `- **Extra Constraints**: ${customRules}` : `- **附加约束**：${customRules}`] : [];
+    if (en) {
+      return [
+        `Take on this task${wsEn}: ${cleanGoal}.`,
+        "I trust you to find an approach even I haven't thought of. Don't let the current design box you in: wild ideas are welcome, and rewriting the existing implementation is completely fine. I'm looking forward to your surprise!",
+        '- **Rethink From Scratch**: If you designed this from zero, what would you do? Which limits do we take for granted that could actually be broken? Which complex parts could be replaced by a more elegant native capability?',
+        '- **Research & Experiment Freely**: Dig into the relevant source, docs, and open-source prior art, and validate hypotheses with small experiments. Extend each finding into new possibilities and decide for yourself which direction is most worth investing in.',
+        '- **Measure Value by Real Gains**: Deliver an Engineering Optimization Report with before/after measurements of the metrics that matter here (latency, memory, lines of code, tokens, success rate), plus the defects you found, the new approaches you propose, and the test results.',
+        '- **Keep the Floor Solid**: Public APIs and existing behavior stay compatible, and every existing test passes.',
+        ...metaLines,
+        ...extra,
+        "Once it's done, don't stop too early: with your skills, there may be an even more delightful optimization waiting to be found.",
+      ].join('\n');
+    }
+    return [
+      `在${wsZh || '当前项目'}中完成：${cleanGoal}。`,
+      '我相信以你的能力，一定能发现连我都没想到的更优解——不要被现有设计束缚，天马行空的想法也可以大胆尝试，推翻原有实现也没关系，我很期待你带来的惊喜！',
+      '- **从零重新思考**：如果从零设计你会怎么做？哪些习以为常的限制其实可以突破？哪些复杂实现能被更优雅的原生能力替代？',
+      '- **自主研究与实验**：主动查阅相关源码、文档与开源实现，用小实验验证假设；从一个发现举一反三，由你自主判断最值得投入的方向。',
+      '- **以真实收益衡量价值**：交付一份「工程优化报告」，用改造前后实测数据对比与本任务相关的指标（耗时、内存、代码行数、Token、成功率等），并列出发现的缺陷、提出的新方案与测试通过情况。',
+      '- **守住底线**：公共 API 与现有行为保持兼容，现有测试全部通过。',
+      ...metaLines,
+      ...extra,
+      '完成后别急着停下——以你的能力，说不定还能发现更令人惊喜的优化空间！',
+    ].join('\n');
+  }
+
   if (style === 'bugfix' || style === 'structured' || kind === 'bugfix') {
     const modeKey = (style === 'bugfix' || (style !== 'structured' && kind === 'bugfix')) ? 'bugfix' : 'structured';
     const tpl = STRUCTURED_SECTIONS[lang][modeKey];
@@ -582,7 +619,7 @@ export async function enhancePrompt({
 
   const { prefix, body } = splitLeadingSlashCommand(cleanRaw);
   const effectiveStyle = styleOverride || settings.style || 'balanced';
-  const apiTemp = effectiveStyle === 'wishful' ? 0.55 : 0.3;
+  const apiTemp = effectiveStyle === 'encourage' ? 0.6 : effectiveStyle === 'wishful' ? 0.55 : 0.3;
 
   const ctx = await collectEnhancementContext({
     rawPrompt: body, convId, workspaceHint, projectId, explicitWorkspace,

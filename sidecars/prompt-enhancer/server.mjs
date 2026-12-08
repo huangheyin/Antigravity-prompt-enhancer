@@ -12,7 +12,7 @@ import { createPanelHtml } from './ui_panel.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '../..');
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 
 for (const stream of [process.stdout, process.stderr]) {
   stream?.on?.('error', err => { if (err?.code !== 'EPIPE') throw err; });
