@@ -663,13 +663,19 @@ function readGitDirtyFiles(wsPath, timeoutMs = 800) {
   });
 }
 
+const EXT_NOISE_TOKENS = new Set(['mjs', 'cjs', 'jsx', 'tsx', 'json', 'yaml', 'yml', 'toml', 'html', 'css', 'scss', 'md', 'txt', 'py', 'go', 'rs', 'ts', 'js', 'java', 'ps1', 'sh']);
+
 export function extractFileSymbols(wsPath, relPaths, maxFiles = 2) {
   const out = [];
   for (const rel of (relPaths || [])) {
     if (out.length >= maxFiles) break;
     if (!/\.(m?js|cjs|ts|tsx|jsx|py|go|rs|java|cs)$/i.test(rel)) continue;
-    const head = readTextHead(join(wsPath, rel), 6144);
-    if (!head) continue;
+    const rawHead = readTextHead(join(wsPath, rel), 8192);
+    if (!rawHead) continue;
+    // Drop possibly truncated trailing line when hitting the 8KB prefix boundary so symbols like `splitL` never appear.
+    const head = (Buffer.byteLength(rawHead) >= 8100 && rawHead.includes('\n'))
+      ? rawHead.slice(0, rawHead.lastIndexOf('\n'))
+      : rawHead;
     const syms = [];
     const seen = new Set();
     const re = /^(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)\s+|(?:async\s+)?function\s+|def\s+|class\s+|pub\s+(?:async\s+)?fn\s+|func\s+)([a-zA-Z_$][\w$]*)/gm;
@@ -693,9 +699,9 @@ export function matchRelevantFiles(allFiles, rawPrompt, gitDirtyFiles = [], maxH
   const rawTokens = new Set();
   for (const m of text.matchAll(/[a-zA-Z0-9_./\\-]{2,}/g)) {
     const tok = m[0].replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
-    if (tok.length >= 2) rawTokens.add(tok);
+    if (tok.length >= 2 && !EXT_NOISE_TOKENS.has(tok)) rawTokens.add(tok);
     for (const part of tok.split(/[/_.-]+/)) {
-      if (part.length >= 3) rawTokens.add(part);
+      if (part.length >= 3 && !EXT_NOISE_TOKENS.has(part)) rawTokens.add(part);
     }
   }
 

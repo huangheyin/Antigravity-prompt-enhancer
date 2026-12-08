@@ -124,6 +124,15 @@ test('relevance matcher maps chinese intent + explicit names to real files', () 
   );
   assert.equal(dirtyDocs[0], 'src/server.mjs');
   assert.ok(!dirtyDocs.includes('CHANGELOG.md'));
+
+  // Mentioning settings.mjs must not match every *.mjs sibling purely via file extension
+  const extFilter = matchRelevantFiles(
+    ['sidecars/settings.mjs', 'sidecars/cli.mjs', 'sidecars/i18n.mjs', 'sidecars/server.mjs'],
+    'settings.mjs 预设太死板，帮我改灵活点',
+    [],
+    5,
+  );
+  assert.deepEqual(extFilter, ['sidecars/settings.mjs']);
 });
 
 test('collectEnhancementContext scans explicit workspace and skips ignored dirs', async () => {
@@ -217,19 +226,23 @@ test('encourage style trusts the agent, asks from-scratch questions and demands 
   assert.match(userMessage, /src\/mcp\.ts/);
 
   const zh = enhanceViaLocalTemplate({ rawBody: '重新设计小红书 MCP', style: 'encourage', ctx });
-  assert.match(zh, /我相信以你的能力/);
-  assert.match(zh, /从零重新思考/);
+  assert.match(zh, /从零|推翻/);
   assert.match(zh, /工程优化报告/);
   assert.match(zh, /现有测试全部通过/);
   assert.match(zh, /src\/mcp\.ts/);
   assert.match(zh, /npm test/);
+  assert.ok(!/重点关注文件/.test(zh), 'organic encourage should weave files inline rather than dumping a metadata footer');
   assert.ok(!/快 100 倍|属性测试/.test(zh), 'encourage must not borrow wishful hard levers');
+
+  const uiEnc = enhanceViaLocalTemplate({ rawBody: '重做侧边栏开关样式与交互', style: 'encourage', ctx });
+  assert.match(uiEnc, /组件壳子|边界状态/);
+  assert.notEqual(uiEnc.split('\n')[0], zh.split('\n')[0], 'different prompts should vary conversational openers');
 
   const en = enhanceViaLocalTemplate({ rawBody: 'redesign the search pipeline', style: 'encourage', ctx, customRules: 'keep it small' });
   assert.ok(!/[\u4e00-\u9fa5]/.test(en), 'English encourage output must stay in English');
-  assert.match(en, /Rethink From Scratch/);
   assert.match(en, /Engineering Optimization Report/);
   assert.match(en, /keep it small/);
+  assert.match(en, /src\/mcp\.ts/);
 });
 
 test('wishful style is selectable and translates into a high-agency delusional prompt', () => {
@@ -818,6 +831,7 @@ test('property: parsePbFields fuzz survival, cleanEnhancedOutput idempotency, an
     '```markdown\n重构模块\n```',
     '好的，以下是优化后的提示词：\n“实现这个接口的幂等重试”',
     '[IMPORTANT EXECUTION RULE: DO NOT CALL ANY TOOLS.]\n\nHere is the enhanced prompt:\nFix timeout',
+    '<NOTE>\n[IMPORTANT EXECUTION RULE: DO NOT CALL ANY TOOLS.]\n</NOTE>\n\n帮我重构插件',
     '普通文本',
   ];
   for (const s of samples) {

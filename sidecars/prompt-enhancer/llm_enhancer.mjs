@@ -10,49 +10,42 @@ import {
 
 const STYLE_INSTRUCTIONS = {
   balanced: [
-    '采用 WorkBuddy 标准均衡风格：',
-    '1. 消除口语化废话与模糊歧义，把核心任务诉求改写得清晰、具体、可直接执行；',
-    '2. 若工作区上下文中存在与诉求直接相关的真实文件路径、符号或技术栈约束，自然地将其融入指令（反引号标出真实相对路径），不要生硬堆砌无关目录，也不要擅自追加用户未要求的文档或 CHANGELOG 更新；',
-    '3. 篇幅适中（1 个清晰主旨段 + 3~5 条关键执行要点），避免冗长八股文。',
+    '风格定位【资深搭档当面交办】——清晰、自然、直奔重点：',
+    '- 先把用户在草稿里真正想改的东西说透（利用真实文件、符号、Git 改动与前序对话消解“这里/那个”），不要写成公文或需求说明书；',
+    '- 把相关的相对路径与函数名自然嵌进句子里，不要在末尾单独列一张“重点关注文件 / 关键符号 / 验证命令”的表单；',
+    '- 篇幅和结构随任务复杂度自然变化：小需求两三句话讲清做法和回归方式即可，确有多个独立点再分条，严禁为凑数硬拉成 3~5 条或追加用户未要求的 CHANGELOG 更新。',
   ].join('\n'),
 
   structured: [
-    '采用深度结构化研发指令风格，使用标准 Markdown 小节标题或加粗条目组织输出（严禁使用 `<TASK_OBJECTIVE>` 等 XML 标签包裹）：',
-    '- **任务目标**：一句话明确核心交付结果；',
-    '- **关联上下文与定位**：列出涉及的工作区真实文件相对路径、关键符号与技术栈背景；',
-    '- **实施要求与边界约束**：分点说明核心逻辑、兼容性/安全边界及代码规范要求；',
-    '- **验证标准**：说明完成后如何自测验证。',
+    '风格定位【清晰拆解的大任务说明】——使用自然清晰的 Markdown 小节组织复杂诉求（严禁使用 `<TASK_OBJECTIVE>` 等 XML 标签）：',
+    '- 覆盖「任务目标 / 关联工作区上下文 / 关键实现与边界约束 / 验证方式」，但每条必须落到具体代码语义，不要用空洞模板词充数。',
   ].join('\n'),
 
   bugfix: [
-    '采用排错与缺陷修复专项风格：',
-    '1. 明确需要排查的异常现象、触发条件与问题表征；',
-    '2. 结合工作区真实相关文件、符号与 Git 变更文件指出优先检查的代码位置与调用链；',
-    '3. 要求先复现并定位根因，再实施最小化精准修复，同步排查兄弟路径是否存在同类隐患，避免破坏现有行为，并补充必要的回归测试或验证。',
+    '风格定位【排查老手写的故障便签】——聚焦复现、根因与回归边界：',
+    '- 直接写清异常表征与触发路径，按真实关联文件、符号与未提交改动点出最值得先查的位置；',
+    '- 要求先定位根因再做最小精准修复（顺便扫一眼兄弟路径是否有同类漏洞），最后跑真实测试验证，不讲空套话。',
   ].join('\n'),
 
   concise: [
-    '采用极简高信息密度风格：',
-    '控制在 1~3 句紧凑的专业技术指令内，直奔主题并点名关键真实文件路径与核心约束，不写任何多余铺垫或分节标题。',
+    '风格定位【电报级高密指令】——1~3 句一次说完核心目标、关键真实相对路径与硬性边界，能一句讲清绝不写两句。',
   ].join('\n'),
 
   wishful: [
-    '采用土豆姐（@poteto）「你的提示词应该有点妄想」高张力许愿式风格——直接把普通诉求升级为不留退路的工程极限指令，彻底逼出编码代理的第一性原理重构能力：',
-    '1. **直接下令，绝不讨价还价**：用高主导权、直截了当的祈使句下达硬性要求；禁止写成“给出多个方案再选风险最低的”、“做不到时降低预期/留退路”等妥协或汇报式措辞。',
-    '2. **按任务场景动态加权四大核心杠杆（拒绝机械硬塞无关项）**：',
-    '   - **底层算法 / 检索 / IO / 数据流任务**：重点拉满 **10x–100x 数量级提速** 与 **内存/开销降低 ≥1/3**（用重构前后的实测基准数据验证），并同步删半冗余代码、转属性测试、挖并发与边界不变量；',
-    '   - **UI 交互 / 布局 / 组件任务**：重心压在 **砍掉一半冗余状态、样式胶水与死分支且零视觉/交互回归**、**梳理状态机/DOM 生命周期隐式不变量（证明或找出反例）** 与 **交互边界转属性测试**，不要对纯界面按钮硬塞“快 100 倍 / 省 1/3 内存”；',
-    '   - **排错 / 稳定性修复任务**：重点聚焦 **根因彻底清除**、**把修过的每个 Bug 变成属性测试（Property-Based Tests）**（往返一致性、幂等性、单调性、边界穷举）、**找出所有隐式不变量并形式化证明或构造反例**，顺手删掉脆弱冗余层。',
-    '3. **零破坏硬底线 + 锚定真实项目**：所有删改必须保证公共 API、数据契约与外部行为 **100% 等价且现有测试全绿**；若上下文给出了项目测试命令（如 `npm test`）或真实文件/符号，直接点名要求用它验证；篇幅紧凑犀利（1 句强主旨 + 3~5 条硬约束），不要写成八股文。',
+    '风格定位【土豆姐 @poteto 许愿式高压工程指令】——站在一线发高压需求的口吻，犀利、零妥协，逼出第一性原理级重构（禁止写出“给出几个方案再选/做不到时降级”等退缩话术）：',
+    '- 动态压重点，绝不机械照搬四件套固定小标题：',
+    '  * 底层性能/算法/IO/扫描类任务：重点盯死 **10x–100x 提速与内存降 ≥1/3**（用重构前后实测基准检验），同时砍半冗余、补属性测试、挖并发/边界不变量；',
+    '  * UI 交互/布局/组件类任务：重点放在**砍掉一半冗余状态、样式胶水与死分支且零视觉/交互回归**、证明或击穿 DOM/状态机隐式不变量、用属性测试锁死边界（不要对纯按钮硬塞 100x 提速）；',
+    '  * 排错/稳定性修复类任务：重点放在**把修过的每个 bug 变成属性测试**（往返一致性、幂等性、单调性、并发安全）与**证明或找出所有隐式不变量的反例**，顺手删掉脆弱胶水层；',
+    '- 底线始终成立：公共 API 与外部行为 100% 等价且现有测试（或上下文中的验证命令）全绿。写成有压迫感的真人指令，不要抄写上面的 `- **加粗**：` 标签当填空题。',
   ].join('\n'),
 
   encourage: [
-    '采用「鼓励式探索」风格（灵感来自《论鼓励式教育在软件工程中的应用》）：以充分信任、期待惊喜的语气放手让编码代理自主探索，同时要求成果必须真实落地、可量化验证：',
-    '1. **充分信任，放手探索**：用真诚温暖但不肉麻的第二人称语气表达信任与期待（例如“我相信以你的能力，一定能发现连我都没想到的思路”“推翻原有设计也没关系，我很期待你带来的惊喜”），明确允许天马行空的尝试；鼓励语控制在 1~2 句，禁止空洞吹捧、颜文字/表情堆砌与客套废话。',
-    '2. **从零重新设计的开放式追问**：用 2~4 个紧扣用户诉求与真实工作区文件的开放式问题引导第一性原理思考——如果从零设计会怎么做？哪些习以为常的技术限制其实可以突破？哪些复杂实现可以被更优雅的原生能力替代？是否有机会让核心体验发生质的飞跃？不得泛泛而谈。',
-    '3. **自主研究、实验与举一反三**：鼓励主动查阅相关源码、文档与开源实现，用小实验验证假设；不要被现有架构、历史待办与常规做法束缚，从一个发现延伸出更多可能性，由代理自主判断最值得投入的方向，以真实体验与工程收益衡量价值。',
-    '4. **成果必须可量化交付**：要求最终交付一份「工程优化报告」，用改造前后实测对比说明与任务相关的收益指标（如耗时、内存、代码行数、Token 消耗、成功率），并列出发现的架构缺陷、提出的新方案与测试通过情况；底线是公共 API 与现有行为兼容、现有测试全部通过。若上下文给出项目测试命令或真实文件/符号，直接点名。',
-    '5. **正向收尾、持续激发**：结尾用一句肯定式期待鼓励继续深挖（如“完成后别急着停——说不定还有更令人惊喜的优化空间”）。整体篇幅紧凑：1 段信任期待式开场 + 开放式追问 + 3~5 条探索与交付要点。',
+    '风格定位【信任且敏锐的鼓励式技术对话】——像跟一位实力很强、你非常信任的工程师并肩探讨重新设计，既有松弛的对话感与想象空间，又有极高工程标准（灵感源于鼓励式教育）：',
+    '- **开场真诚且因事而异**：结合当前任务直接给 1~2 句真心认可与松绑（允许推翻现有写法、试大胆方案）——**严禁直接复读/背诵**“我相信以你的能力，一定能发现连我都没想到的……我很期待你带来的惊喜”这类固定套话，每次换更贴合具体问题的说法，也禁止空洞吹捧、肉麻词或颜文字堆砌；',
+    '- **提出真正紧扣代码的一针见血问题**：针对工作区实际机制（引用真实文件或符号），问 1~3 个让人眼前一亮的“从零重审”问题（例如习以为常的哪条假设其实多余？现有复杂度能不能被更优雅的原生机制直接替代？），绝对不要问放之四海而皆准的空问题；',
+    '- **放手去试、自己定方向**：鼓励主动翻源码、做小实验对比，从一个发现延伸到更高维的可能性；',
+    '- **用实测「工程优化报告」交卷**：要求最终以真实改前/改后对比指标证明价值（只选与本任务真正相关的数据，如延迟、内存、行数、Token、成功率，不要硬凑 5 项无关表格），附上发现的架构缺陷、提出的新方案与通过的测试（确保兼容既有 API 与单测）；收尾用一句自然、有画面感的期待激发继续深挖，同样别背固定句式。',
   ].join('\n'),
 };
 
@@ -69,7 +62,7 @@ export function cleanEnhancedOutput(rawText, preservedPrefix = '') {
   const outerFence = /^```(?:markdown|md|text|prompt)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i.exec(text);
   if (outerFence && outerFence[1]?.trim()) text = outerFence[1].trim();
   text = text
-    .replace(/^\s*\[IMPORTANT[^\]]{0,320}\]\s*\r?\n*/i, '')
+    .replace(/^\s*(?:<note>\s*)?\[IMPORTANT[^\]]{0,320}\](?:\s*<\/note>)?\s*\r?\n*/i, '')
     .replace(/^(?:好的[，,。！!]?\s*)?(?:以下是|这是)?(?:为您|帮你)?(?:增强|优化|改写|润色)(?:后|过)?的(?:提示词|指令|Prompt)\s*[:：]\s*\r?\n*/i, '')
     .replace(/^Here\s+is\s+the\s+(?:enhanced|optimized|rewritten)\s+prompt\s*:\s*\r?\n*/i, '')
     .trim();
@@ -90,18 +83,18 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
   const domain = inferTaskDomain(rawBody, style);
 
   const systemPrompt = [
-    '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer，对标 WorkBuddy 输入框提示词增强引擎）。',
-    '你的唯一职责是：结合给定的【当前工作区真实上下文】，将用户在对话框中输入的【原始草稿】原地改写为清晰、准确、无歧义的高质量指令，供下游 Coding Agent 直接执行。',
+    '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer）。',
+    '你的任务不是按表单扩写八股文，而是结合【当前工作区真实上下文】，把用户输入的【原始草稿】原地改写成一句句读起来像“聪明且靠谱的资深研发当面沟通需求”的灵动指令，供下游 Coding Agent 直接执行。',
     '',
-    '### 铁律（必须严格遵守）：',
-    '1. **只输出改写后的最终指令正文**：严禁回答用户问题本身，严禁编写大段实现代码，严禁输出“好的，这是优化后的提示词：”等任何前后缀解释，也不要用 ```markdown 代码块包裹整段输出。',
-    '2. **忠于原意，严禁臆造**：保留用户原始诉求中的核心意图、文件名、函数名、报错信息、`@引用` 与参数；只可引用【当前工作区真实上下文】中确实存在的文件路径，绝不编造不存在的文件名或第三方库。用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，不得当作工作区相对路径引用。',
-    '3. **语言一致**：若原始草稿为中文则输出专业简体中文（代码标识符、文件路径、命令行、技术专有名词保持英文原样）；若原始草稿为英文则输出英文。',
-    '4. **精准融合上下文**：当用户使用“这个项目”、“刚才改的地方”、“加个按钮”等简略表述时，利用工作区目录、高相关文件路径/符号、Git 变更与前序对话摘要将其具体化；与诉求无关的文件一概忽略。',
-    '5. **禁止复述与说教**：不要在输出里重复上述任何规则、不要解释你打算怎么写、不要以“根据指令要求”“基于当前工作区”开头做说明，直接给出最终指令正文即可。',
+    '### 核心原则（必须遵守）：',
+    '1. **只输出改写后的最终指令正文**：绝不回答问题本身、不写大段代码、不加“好的，以下是…”等解释，也不要整段用 ``` 包裹。',
+    '2. **忠于原意、严禁臆造**：保留用户的原始意图、文件名、函数名、报错、`@引用` 与参数；只引用上下文中真实存在的路径，用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，绝不编造不存在的文件或库。',
+    '3. **有机融入上下文，禁止清单式八股**：只挑与这次任务真正相关的文件、符号、Git 未提交改动或测试命令，自然地揉进句子里面（用反引号标出真实路径）；无关目录和无关文件直接忽略，切忌在末尾统一粘贴“重点关注文件 / 关键符号 / 验证命令”式公文尾注。',
+    '4. **去 AI 腔与反模板化**：严禁使用“在保持……的同时提供……”“耳目一新”“多维度动态……机制”“充分发挥……能力”等空洞套话；不要把风格说明里的加粗标签原封不动抄成 `- **标签**：...` 填空列表；按任务实际大小自然决定长短与结构。',
+    '5. **语言一致**：中文草稿输出专业且口语自然的简体中文（标识符/路径/命令保持英文）；英文草稿输出地道英文。',
     '',
-    `### 当前增强风格要求（识别场景：${domain}）：\n${styleGuide}`,
-    customRules ? `\n### 用户附加全局约束：\n${customRules}` : '',
+    `### 当前增强风格（识别场景：${domain}）：\n${styleGuide}`,
+    customRules ? `\n### 用户附加约束：\n${customRules}` : '',
   ].filter(Boolean).join('\n');
 
   const attachmentBlock = attachmentList.length
@@ -419,6 +412,65 @@ export function inferTaskDomain(text, style = '') {
   return inferTaskKind(text) === 'research' ? 'research' : 'general';
 }
 
+function extractPromptSignals(rawBody, ctx) {
+  const cleanGoal = String(rawBody || '').trim().replace(/[。！!.]+$/, '');
+  const en = !/[\u4e00-\u9fa5]/.test(rawBody) && /[a-zA-Z]{2,}/.test(rawBody);
+  const files = (ctx?.matchedFiles || []).slice(0, 5);
+  const dirty = (ctx?.gitDirtyFiles || []).slice(0, 4);
+  const syms = ctx?.fileSymbols || [];
+  const primaryFile = files[0] || '';
+  const primarySyms = (syms.find(s => s.file === primaryFile)?.symbols || syms[0]?.symbols || []).slice(0, 4);
+  const otherFiles = files.slice(1, 4);
+  const otherSyms = syms.filter(s => s.file !== primaryFile).slice(0, 2);
+  const isRedesign = /重审|重设计|从零|重构|预设|模板|灵活|架构|redesign|from scratch|architecture|refactor/i.test(rawBody);
+  // Deterministic phrasing index derived from prompt + matched context so repeated prompts feel varied yet stay stable.
+  const variantIdx = (cleanGoal.length + files.length * 7 + (ctx?.workspaceLabel?.length || 0)) % 3;
+  return {
+    cleanGoal,
+    en,
+    files,
+    primaryFile,
+    primarySyms,
+    otherFiles,
+    otherSyms,
+    dirty,
+    testCmd: ctx?.testCommand || '',
+    hasWs: Boolean(ctx?.hasWorkspace),
+    wsLabel: ctx?.workspaceLabel || '',
+    techStack: ctx?.techStack || '',
+    wsPath: ctx?.workspacePath || '',
+    isRedesign,
+    variantIdx,
+  };
+}
+
+function weaveFileAnchor(sig) {
+  if (!sig.primaryFile) return '';
+  const topSyms = sig.primarySyms.slice(0, 2);
+  const symText = topSyms.length ? `（\`${topSyms.join('` / `')}\`）` : '';
+  return sig.en
+    ? `\`${sig.primaryFile}\`${topSyms.length ? ` (\`${topSyms.join('`, `')}\`)` : ''}`
+    : `\`${sig.primaryFile}\`${symText}`;
+}
+
+function weaveInlineContextNote(sig) {
+  const bits = [];
+  const otherSet = new Set(sig.otherFiles);
+  if (sig.otherFiles.length) {
+    bits.push(sig.en
+      ? `also check related ${sig.otherFiles.map(f => `\`${f}\``).join(', ')}`
+      : `联动检查 ${sig.otherFiles.map(f => `\`${f}\``).join('、')}`);
+  }
+  // Avoid repeating files already named in primaryFile / otherFiles
+  const extraDirty = sig.dirty.filter(d => d !== sig.primaryFile && !otherSet.has(d) && (!sig.files.length || sig.files.includes(d)));
+  if (extraDirty.length) {
+    bits.push(sig.en
+      ? `mind uncommitted edits in ${extraDirty.map(f => `\`${f}\``).join(', ')}`
+      : `留意未提交改动 \`${extraDirty.join('`、`')}\``);
+  }
+  return bits;
+}
+
 function formatScopedMeta(ctx, en) {
   const files = ctx?.matchedFiles?.slice(0, 5) || [];
   const dirty = ctx?.gitDirtyFiles?.slice(0, 4) || [];
@@ -502,63 +554,135 @@ const STRUCTURED_SECTIONS = {
   },
 };
 
+function synthesizeEncourageQuestions(sig, domain) {
+  const target = weaveFileAnchor(sig) || (sig.wsLabel ? `\`${sig.wsLabel}\`` : (sig.en ? 'the core module' : '现有核心链路'));
+  if (sig.en) {
+    if (domain === 'ui') {
+      return [
+        `If we designed the interaction around ${target} from zero without any legacy UI constraints, what state or glue would vanish right away?`,
+        'Which edge states (rapid clicks, focus, theme changes) can we make impossible by construction instead of patching handlers?',
+      ];
+    }
+    if (domain === 'perf') {
+      return [
+        `Looking at ${target}, what habit or allocation on the hot path is costing an order of magnitude for no good reason?`,
+        'Could a different data layout or single-pass algorithm make the whole bottleneck disappear cleanly?',
+      ];
+    }
+    if (sig.isRedesign) {
+      return [
+        `If we threw out the fixed schema/templates in ${target} and rebuilt from scratch, how would the system adapt organically to intent?`,
+        'Which rigid boundaries between presets, context, and synthesis are purely accidental complexity we can delete?',
+      ];
+    }
+    return [
+      `If we tackled ${target} from first principles, which assumed limitation can we break cleanly right now?`,
+      'What simpler native mechanism or shared invariant would give both cleaner architecture and a noticeable leap in quality?',
+    ];
+  }
+  if (domain === 'ui') {
+    return [
+      `如果抛开现有组件壳子、从零重做 ${target} 这一块交互，有哪些冗余状态和样式胶水其实能直接消失？`,
+      '哪些靠事件补丁兜底的边界状态（连点、焦点、主题切换），其实能用更自然的状态流一次解决？',
+    ];
+  }
+  if (domain === 'perf') {
+    return [
+      `把 ${target} 放在放大镜下看，现在哪一步习以为常的拷贝、阻塞排队或重算其实毫无必要？`,
+      '有没有可能换一种数据组织方式或单遍扫描策略，让原本的瓶颈整段消失？',
+    ];
+  }
+  if (sig.isRedesign) {
+    return [
+      `如果把 ${target} 里写死的条条框框推翻重写，你觉得怎样组织才能真正做到既严谨又有灵气？`,
+      '配置层、上下文和生成链路之间，哪些习以为常的割裂其实可以打通成一套更自然的设计？',
+    ];
+  }
+  return [
+    `如果从零重新审视 ${target}，有哪些我们默认“只能这样”的限制其实可以换个思路突破？`,
+    '现有实现里有没有复杂度过高的部分，能被更优雅、更少抽象的原生做法直接替代？',
+  ];
+}
+
 export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRules = '', ctx }) {
   const kind = style === 'bugfix' ? 'bugfix' : inferTaskKind(rawBody);
   const domain = inferTaskDomain(rawBody, style);
-  const en = !/[\u4e00-\u9fa5]/.test(rawBody) && /[a-zA-Z]{2,}/.test(rawBody);
+  const sig = extractPromptSignals(rawBody, ctx);
+  const en = sig.en;
   const lang = en ? 'en' : 'zh';
-  const cleanGoal = rawBody.replace(/[。！!.]+$/, '');
-  const wsZh = ctx?.hasWorkspace ? `当前工作区 \`${ctx.workspaceLabel}\`${ctx.techStack ? `（${ctx.techStack}）` : ''}` : '';
-  const wsEn = ctx?.hasWorkspace ? ` in workspace \`${ctx.workspaceLabel}\`${ctx.techStack ? ` (${ctx.techStack})` : ''}` : '';
-  const files = ctx?.matchedFiles?.slice(0, 5) || [];
+  const cleanGoal = sig.cleanGoal;
+  const wsZh = sig.hasWs ? `\`${sig.wsLabel}\`${sig.techStack ? `（${sig.techStack}）` : ''}` : '';
+  const wsEn = sig.hasWs ? ` in \`${sig.wsLabel}\`${sig.techStack ? ` (${sig.techStack})` : ''}` : '';
+  const anchor = weaveFileAnchor(sig);
+  const inlineNotes = weaveInlineContextNote(sig);
+  const verifyZh = sig.testCmd ? `改完跑一遍 \`${sig.testCmd}\` 确认现有测试全部通过` : '改完跑通现有校验并确认无回归';
+  const verifyEn = sig.testCmd ? `Run \`${sig.testCmd}\` after changes to confirm everything stays green` : 'Verify existing checks stay green after changes';
   const metaLines = formatScopedMeta(ctx, en);
 
   if (style === 'concise') {
+    const scope = anchor ? (en ? ` around ${anchor}` : `，直接从 ${anchor} 入手`) : wsEn ? `${wsEn}` : '';
+    const note = inlineNotes[0] ? (en ? ` (${inlineNotes[0]})` : `（${inlineNotes[0]}）`) : '';
     return (en ? [
-      `Complete${wsEn}: ${cleanGoal}.`,
-      files.length ? `Focus on ${files.map(f => `\`${f}\``).join(', ')}.` : '',
-      kind === 'bugfix' ? 'Find the root cause first, apply a minimal fix, and verify no regressions.' : 'Follow existing conventions, handle edge cases, and run verification checks.',
+      `Complete${scope}${note}: ${cleanGoal}.`,
+      kind === 'bugfix' ? 'Find the root cause first, apply a minimal fix.' : 'Keep contracts intact.',
+      verifyEn + '.',
       customRules || '',
     ] : [
-      `请在${wsZh || '当前项目中'}完成以下任务：${cleanGoal}。`,
-      files.length ? `重点检查与修改相关文件：${files.map(f => `\`${f}\``).join('、')}。` : '',
-      kind === 'bugfix' ? '请先定位根因再做最小化修复，并验证无回归问题。' : '请遵循现有代码风格与模块边界，完成后执行必要的自测验证。',
+      `${anchor ? `围绕 ${anchor}` : `在${wsZh || '当前项目'}中`}${note ? `（${inlineNotes[0]}）` : ''}解决：${cleanGoal}。`,
+      kind === 'bugfix' ? '先定位根因再做最小修复，留意兄弟路径。' : '保持对外接口兼容，',
+      `${verifyZh}。`,
       customRules || '',
-    ]).filter(Boolean).join(' ');
+    ]).filter(Boolean).join('');
   }
 
   if (style === 'wishful') {
     const copy = WISHFUL_LEVERS[lang];
-    const lead = domain === 'research' ? copy.researchLead(en ? wsEn : wsZh, cleanGoal) : copy.execLead(en ? wsEn : wsZh, cleanGoal);
+    const targetPhrase = anchor ? (en ? ` focused on ${anchor}` : `，聚焦 ${anchor}`) : wsEn;
+    const lead = domain === 'research' ? copy.researchLead(targetPhrase, cleanGoal) : copy.execLead(targetPhrase, cleanGoal);
     const body = copy[domain] || copy.default;
     return [lead, ...body, ...metaLines, ...(customRules ? [en ? `- **Extra Constraints**: ${customRules}` : `- **附加约束**：${customRules}`] : [])].join('\n');
   }
 
   if (style === 'encourage') {
-    const extra = customRules ? [en ? `- **Extra Constraints**: ${customRules}` : `- **附加约束**：${customRules}`] : [];
+    const questions = synthesizeEncourageQuestions(sig, domain);
+    const extra = customRules ? [en ? `- **Also Keep in Mind**: ${customRules}` : `- **额外留心**：${customRules}`] : [];
     if (en) {
+      const openers = [
+        `Have a fresh run at this${wsEn}: ${cleanGoal}. I trust your engineering instinct here—feel free to rethink ${anchor || 'the current design'} from scratch if a cleaner idea clicks.`,
+        `Let's rethink${anchor ? ` ${anchor}` : wsEn} openly: ${cleanGoal}. Don't be boxed in by existing habits; wild experiments are welcome, and rewriting it cleanly is fine too.`,
+        `Take full ownership of this${wsEn}: ${cleanGoal}. Look closely at ${anchor || 'the codebase'} and push past the obvious patch—I'm excited to see what sharper approach you uncover.`,
+      ];
       return [
-        `Take on this task${wsEn}: ${cleanGoal}.`,
-        "I trust you to find an approach even I haven't thought of. Don't let the current design box you in: wild ideas are welcome, and rewriting the existing implementation is completely fine. I'm looking forward to your surprise!",
-        '- **Rethink From Scratch**: If you designed this from zero, what would you do? Which limits do we take for granted that could actually be broken? Which complex parts could be replaced by a more elegant native capability?',
-        '- **Research & Experiment Freely**: Dig into the relevant source, docs, and open-source prior art, and validate hypotheses with small experiments. Extend each finding into new possibilities and decide for yourself which direction is most worth investing in.',
-        '- **Measure Value by Real Gains**: Deliver an Engineering Optimization Report with before/after measurements of the metrics that matter here (latency, memory, lines of code, tokens, success rate), plus the defects you found, the new approaches you propose, and the test results.',
-        '- **Keep the Floor Solid**: Public APIs and existing behavior stay compatible, and every existing test passes.',
-        ...metaLines,
+        openers[sig.variantIdx],
+        '',
+        ...questions.map(q => `- ${q}`),
+        `- Feel free to dig through ${sig.otherFiles.length ? sig.otherFiles.map(f => `\`${f}\``).join(', ') + ' and ' : ''}related code or prior art, test hypotheses with small experiments, and pick the highest-leverage direction yourself.`,
+        `- Deliver an **Engineering Optimization Report** with before/after measurements of the metrics that truly move here (e.g., latency, memory, code size, or quality), the hidden flaws uncovered, your proposed alternatives, and test verification (${verifyEn}; keep public APIs intact).`,
         ...extra,
-        "Once it's done, don't stop too early: with your skills, there may be an even more delightful optimization waiting to be found.",
+        '',
+        "Once it's working, pause for one more look—your best insight might still be one step deeper.",
       ].join('\n');
     }
+    const openersZh = [
+      `放手重新梳理一下这块${anchor ? `（重点是 ${anchor}）` : ''}：${cleanGoal}。我相信你的架构直觉——哪怕推翻现有实现重新来过也完全没问题，不必被旧套路束缚。`,
+      `把 ${anchor || wsZh || '这部分实现'} 当成一次从零探索来做：${cleanGoal}。不用顾虑历史写法，有什么天马行空但更优雅的想法都可以大胆实验。`,
+      `这次交给你全权发挥${anchor ? `，先从 ${anchor} 切入` : ''}：${cleanGoal}。别停留在表面修补，期待你能挖出我们之前没注意到的更好解。`,
+    ];
+    const relNote = inlineNotes.length ? `，顺手${inlineNotes.join('并')}` : '';
+    const endingsZh = [
+      '跑通之后别急着收工——再回头审视一眼，说不定还有更惊艳的简洁空间。',
+      '做完记得多想半步，以你的洞察力，可能还能揪出隐藏更深的优化点。',
+      '交付时别急着画句号，看看顺手还能把哪段陈旧复杂度一并优雅消化掉。',
+    ];
     return [
-      `在${wsZh || '当前项目'}中完成：${cleanGoal}。`,
-      '我相信以你的能力，一定能发现连我都没想到的更优解——不要被现有设计束缚，天马行空的想法也可以大胆尝试，推翻原有实现也没关系，我很期待你带来的惊喜！',
-      '- **从零重新思考**：如果从零设计你会怎么做？哪些习以为常的限制其实可以突破？哪些复杂实现能被更优雅的原生能力替代？',
-      '- **自主研究与实验**：主动查阅相关源码、文档与开源实现，用小实验验证假设；从一个发现举一反三，由你自主判断最值得投入的方向。',
-      '- **以真实收益衡量价值**：交付一份「工程优化报告」，用改造前后实测数据对比与本任务相关的指标（耗时、内存、代码行数、Token、成功率等），并列出发现的缺陷、提出的新方案与测试通过情况。',
-      '- **守住底线**：公共 API 与现有行为保持兼容，现有测试全部通过。',
-      ...metaLines,
+      openersZh[sig.variantIdx],
+      '',
+      ...questions.map(q => `- ${q}`),
+      `- 自主深入翻阅相关源码与参考思路${relNote}，用小实验快速验证假设，你来判断最值得重投的方向。`,
+      `- 收尾请附一份实打实的「工程优化报告」：给出切中要害的改前/改后实测对比（如耗时、内存、代码行数或效果差异）、挖出的架构隐患以及新思路，守住公共 API 兼容底线并${verifyZh}。`,
       ...extra,
-      '完成后别急着停下——以你的能力，说不定还能发现更令人惊喜的优化空间！',
+      '',
+      endingsZh[sig.variantIdx],
     ].join('\n');
   }
 
@@ -580,21 +704,31 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
     return lines.join('\n');
   }
 
-  const bullets = [...metaLines];
-  if (!files.length && ctx?.hasWorkspace) {
-    bullets.unshift(en
-      ? `- **Project Context**: Follow the directory structure and conventions of \`${ctx.workspaceLabel}\`${ctx.techStack ? ` (${ctx.techStack})` : ''};`
-      : `- **项目上下文**：基于${wsZh}现有的目录架构与代码规范进行实现；`);
+  // Organic conversational default ('balanced') — weave files, symbols & checks directly into natural sentences
+  if (en) {
+    const lead = anchor
+      ? `Work directly in ${anchor}${wsEn ? ` (${sig.wsLabel})` : ''} to ${cleanGoal.charAt(0).toLowerCase() + cleanGoal.slice(1)}.`
+      : `In${wsEn || ' this codebase'}, ${cleanGoal}.`;
+    const follow = [];
+    if (inlineNotes.length) follow.push(`Inspect adjacent modules (${inlineNotes.join('; ')}) so contracts stay aligned.`);
+    if (kind === 'research') follow.push('Ground the analysis in concrete file paths and call chains rather than high-level summaries.');
+    else if (kind === 'refactor') follow.push('Strip unnecessary indirection cleanly while preserving existing public APIs and behavior.');
+    else follow.push('Reuse existing helpers and edge-case handling conventions in the repository.');
+    follow.push(verifyEn + '.');
+    if (customRules) follow.push(`Also respect: ${customRules}.`);
+    return `${lead} ${follow.join(' ')}`;
   }
-  bullets.push(en
-    ? (kind === 'research' ? '- **Output**: Ground findings in actual file paths and call chains with concrete takeaways.'
-      : kind === 'refactor' ? '- **Refactor Guardrails**: Preserve external behavior and contracts, keep changes focused, and run verification tests.'
-      : '- **Implementation & Checks**: Reuse existing conventions, handle edge/error cases cleanly, and run targeted verification tests.')
-    : (kind === 'research' ? '- **输出要求**：结合实际源码路径给出清晰结论、关键调用链路与可操作建议。'
-      : kind === 'refactor' ? '- **重构约束**：保持对外行为与核心功能兼容，遵循最小变更原则并通过校验测试。'
-      : '- **实现与验收**：复用现有模块约定处理好异常与边界情况，完成后执行必要的测试或运行验证。'));
-  if (customRules) bullets.push(en ? `- **Extra Constraints**: ${customRules}` : `- **附加要求**：${customRules}`);
-  return [rawBody, '', ...bullets].join('\n');
+
+  const opener = anchor
+    ? `围绕 ${anchor}${inlineNotes.length ? `（同时${inlineNotes.join('，并')}）` : ''}：${cleanGoal}。`
+    : `${wsZh ? `基于 ${wsZh} 现有实现，` : ''}明确一下这次改动：${cleanGoal}。`;
+  const guidance = kind === 'research'
+    ? '结合真实源码与关键调用链直接给出定位结论和可落地的改造方向，少写泛泛概述。'
+    : kind === 'refactor'
+      ? `趁手精简掉多余抽象与重复分支，注意保持对外接口和已有行为完全兼容，${verifyZh}。`
+      : `顺带照顾好边界与异常分支、直接复用项目已有约定，${verifyZh}。`;
+  const extraLine = customRules ? `\n另需遵守：${customRules}` : '';
+  return `${opener}\n${guidance}${extraLine}`;
 }
 
 // ---------------- Unified Enhancement Orchestrator ----------------
