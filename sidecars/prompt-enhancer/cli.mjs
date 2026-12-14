@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // CLI used by the /enhance skill (and handy for debugging):
 //   node cli.mjs context  --workspace <dir> --prompt "粗糙想法" [--json]
-//   node cli.mjs enhance  --workspace <dir> --prompt "粗糙想法" [--style balanced|structured|bugfix|concise|wishful|encourage] [--engine auto|builtin|api|local] [--json]
+//   node cli.mjs enhance  --workspace <dir> --prompt "粗糙想法" [--style balanced|structured|bugfix|concise|wishful|encourage|skeptic] [--engine auto|builtin|api|local] [--json]
 //   node cli.mjs fill     --text "要填入主输入框的内容"   (需要 Sidecar 正在运行)
 //   node cli.mjs status
 import { existsSync, readFileSync } from 'node:fs';
@@ -14,7 +14,7 @@ import {
   loopbackHttpJson,
 } from './context_scanner.mjs';
 import { enhancePrompt } from './llm_enhancer.mjs';
-import { createSettingsStore } from './settings.mjs';
+import { createSettingsStore, resolveCliDataDir } from './settings.mjs';
 
 for (const stream of [process.stdout, process.stderr]) {
   if (typeof stream?.setDefaultEncoding === 'function') stream.setDefaultEncoding('utf8');
@@ -25,10 +25,15 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
-      const key = a.slice(2);
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--')) out[key] = true;
-      else { out[key] = next; i++; }
+      const body = a.slice(2);
+      const eq = body.indexOf('=');
+      if (eq > 0) {
+        out[body.slice(0, eq)] = body.slice(eq + 1);
+      } else {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith('--')) out[body] = true;
+        else { out[body] = next; i++; }
+      }
     } else {
       out._.push(a);
     }
@@ -62,8 +67,8 @@ async function main() {
   ensureNoProxyLoopback();
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0] || 'help';
-  const store = createSettingsStore();
   const productRoots = getProductRoots(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
+  const store = createSettingsStore({ dataDir: resolveCliDataDir({ roots: productRoots }) });
   const workspace = typeof args.workspace === 'string' ? args.workspace : process.cwd();
   const convId = typeof args.conv === 'string' ? args.conv : (process.env.ANTIGRAVITY_CONVERSATION_ID || '');
 
@@ -90,11 +95,18 @@ async function main() {
     const settings = store.read();
     if (typeof args.engine === 'string') settings.engine = args.engine;
     if (typeof args.model === 'string') settings.builtinModel = args.model;
+    if (args.style === true) {
+      const errRes = { ok: false, error: '缺少 --style 参数值', errorCode: 'INVALID_STYLE', errorParams: { style: '' } };
+      if (args.json) process.stdout.write(JSON.stringify(errRes, null, 2) + '\n');
+      else process.stderr.write(`增强失败: ${errRes.error}\n`);
+      return 1;
+    }
     const res = await enhancePrompt({
       rawPrompt: readPromptArg(args),
       convId,
       explicitWorkspace: workspace,
       styleOverride: typeof args.style === 'string' ? args.style : '',
+      scope: args.scope === 'selection' ? 'selection' : 'draft',
       // CLI 场景没有页面可选择项目，允许退回最近会话，避免完全丢上下文
       allowRecentFallback: true,
       settings,
@@ -142,7 +154,7 @@ async function main() {
   process.stdout.write([
     'AGY Prompt Enhancer CLI',
     '  context --workspace <dir> --prompt "..." [--json] [--no-turns]',
-    '  enhance --workspace <dir> --prompt "..." [--style balanced|structured|bugfix|concise|wishful|encourage] [--engine auto|builtin|api|local] [--model <id>] [--json]',
+    '  enhance --workspace <dir> --prompt "..." [--style balanced|structured|bugfix|concise|wishful|encourage|skeptic] [--engine auto|builtin|api|local] [--model <id>] [--json]',
     '  fill --text "..."',
     '  status',
   ].join('\n') + '\n');

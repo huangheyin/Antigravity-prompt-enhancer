@@ -2,6 +2,26 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## 1.8.0 — 2026-12-14
+
+### 新增
+
+- **⚔️ 对抗性质询风格（`skeptic` /「其他 AI 和我说……」）**：将转述自其他 AI 的观点或待审方案改写为红队质询提示词，严格禁止代理代为反驳，要求下游 AI 禁止和稀泥、逐条挑出逻辑漏洞/失效前提并给出可验证反例，对成立部分说明独立验证方式（`CLI` `--style skeptic`、`/enhance`、面板与菜单同步支持）。
+- **✂️ 局部选区原地增强**：在主输入框高亮选中片段后触发 `✨ 增强`、`Alt+E` 或菜单「立即增强」，仅改写并原地替换选中文本；若选区跨越附件芯片则安全回退，且 `↩ 还原` 仍可一键恢复整段原稿。
+- **🎭 创作/叙事双轨感知（`prose`）**：自动识别小说/剧情/人设/去 AI 味草稿并切换为文学编辑约束（设定锁、动作白描替代心理标签、场景闭环），不再硬套代码单元测试；同时收紧词边界与技术词排除，避免误伤 `webhook`、`history`、登录页文案与权限开发需求。
+- **🌿 多仓库与子目录 Git 动态感知**：支持父级目录托管的多子仓库与嵌套子目录 Git 仓库；基于 `git status --porcelain=v1 -z`、`diff --numstat` 与近期提交汇总分支、UTF-8 路径、重命名与增删行统计，并在未提及文件名时优先提升 Git 改动文件相关性。
+
+### 优化与重构
+
+- **⚡ 事件驱动 CDP 注入与零克隆 DOM 走查**：以 `Target.setDiscoverTargets`、`Page.domContentEventFired`、页内 `MutationObserver` 及 `input`/`focusin` 合帧调度取代 650ms 轮询与高频 `/json/list` HTTP 扫描；缓存主输入框引用与主题状态，消除稳态强制样式/布局重算。
+- **✍️ 有机上下文编织与去 AI 腔重构**：去除清单式公文尾注与固定四行填空模板，强调可移植性检验与口语自然表达；`enhancePrompt()` 统一校验 `style`/`engine` 合法性并返回结构化 `INVALID_STYLE` / `INVALID_ENGINE` 错误码。
+- **🧭 CLI 活跃数据目录锁定**：新增 `resolveCliDataDir()`，优先匹配活跃 `runtime.json` PID 所在的 `PLUGIN_DATA` 目录，并支持 `--key=value` 与 `--scope` 参数。
+
+### 修复
+
+- 兼容 Antigravity v2.40+ 主界面 `httpPort` 与旧版 `httpsPort` 同源识别（`createComposerOriginResolver` / `isSameLoopbackOrigin`）。
+- 修复展开风格菜单 `▾` 或点击「立即增强」时编辑器失焦导致选区丢失的问题，以及 `i18n.mjs` 重复键值；补充单测至 30 项（含 mock LLM HTTP、`server.mjs`/`cli.mjs` E2E、多仓 Git 与选区/防误判回归测试）。
+
 ## 1.7.0 — 2026-12-08
 
 ### 新增

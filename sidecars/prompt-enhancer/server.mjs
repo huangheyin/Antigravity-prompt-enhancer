@@ -12,7 +12,7 @@ import { createPanelHtml } from './ui_panel.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(HERE, '../..');
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 
 for (const stream of [process.stdout, process.stderr]) {
   stream?.on?.('error', err => { if (err?.code !== 'EPIPE') throw err; });
@@ -33,7 +33,7 @@ const inflight = new Map(); // requestId -> AbortController
 const stats = { total: 0, success: 0, lastEngine: '', lastDurationMs: 0, lastError: '' };
 let injectorStatus = { cdpState: 'initializing', cdpError: '', attachedPages: 0, activePage: {} };
 
-async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceHint = '', projectId = '', explicitWorkspace = '', styleOverride = '', requestId = '' }) {
+async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceHint = '', projectId = '', explicitWorkspace = '', styleOverride = '', scope = 'draft', requestId = '' }) {
   const ctrl = new AbortController();
   const rid = requestId || `http_${Date.now().toString(36)}`;
   inflight.set(rid, ctrl);
@@ -47,6 +47,7 @@ async function runEnhance({ rawPrompt, attachments = [], convId = '', workspaceH
       projectId: projectId || injectorStatus.activePage?.projectId || '',
       explicitWorkspace,
       styleOverride,
+      scope,
       settings: store.read(),
       apiKey: store.readApiKey(),
       signal: ctrl.signal,
@@ -91,6 +92,7 @@ async function handlePageInvoke(payload) {
         workspaceHint: payload.workspaceHint,
         projectId: payload.projectId,
         styleOverride: payload.styleOverride,
+        scope: payload.scope || 'draft',
         requestId: payload.requestId,
       });
     } else if (action === 'cancelEnhance') {

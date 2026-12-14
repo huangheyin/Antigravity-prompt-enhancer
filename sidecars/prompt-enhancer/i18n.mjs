@@ -136,6 +136,11 @@ export const PANEL_EN = {
   'API Key 已保存到本机': 'API key saved locally',
   '加载失败：{err}': 'Load failed: {err}',
   '未知错误': 'unknown error',
+
+  // 风格预设补充映射
+  '⚔️ 其他 AI 和我说……': '⚔️ Another AI told me…',
+  '找茬': 'Skeptic',
+  '把别家 AI 结论改写成挑剔的对抗性质询提示词：让下游 AI 逐条找反例、挑漏洞与伪前提，禁止和稀泥': 'Rewrites another AI\'s claims into a sharp adversarial audit prompt so the target AI hunts counterexamples, logic gaps, and broken premises—no sycophancy.',
 };
 
 /** 输入框（页面运行时）的提示文案。 */
@@ -174,7 +179,10 @@ export const PAGE_EN = {
   '切换增强风格与工作区感知开关 ({style})': 'Change style and workspace switch ({style})',
   '自动结合当前工作区结构与关联文件': 'Blend current workspace structure and related files',
   '自动结合当前工作区上下文': 'Blend current workspace context',
-  '已切换增强风格：{style}': 'Style switched: {style}',
+  '已增强选中片段': 'Enhanced selected fragment',
+  '⚔️ 其他 AI 和我说……': '⚔️ Another AI told me…',
+  '找茬': 'Skeptic',
+  '把别家 AI 结论改写成挑剔的对抗性质询提示词：让下游 AI 逐条找反例、挑漏洞与伪前提，禁止和稀泥': 'Rewrites another AI\'s claims into a sharp adversarial audit prompt so the target AI hunts counterexamples, logic gaps, and broken premises—no sycophancy.',
 };
 
 /** 引擎与网络层错误：以 code + params 形式返回，由展示层按语言渲染。 */
@@ -208,6 +216,8 @@ export const ERROR_ZH = {
   API_HINT_QUOTA: '（额度不足或限流）',
   FALLBACK_TO_BUILTIN: '外部 API 不可用，已改用内置模型',
   FALLBACK_TO_LOCAL: '已自动切换离线工作区增强',
+  INVALID_STYLE: '未知增强风格：{style}',
+  INVALID_ENGINE: '未知增强引擎：{engine}',
 };
 
 export const ERROR_EN = {
@@ -240,6 +250,8 @@ export const ERROR_EN = {
   API_HINT_QUOTA: '(quota exhausted or rate limited)',
   FALLBACK_TO_BUILTIN: 'External API unavailable — using the built-in model',
   FALLBACK_TO_LOCAL: 'Using the offline workspace enhancer',
+  INVALID_STYLE: 'Unknown enhancement style: {style}',
+  INVALID_ENGINE: 'Unknown enhancement engine: {engine}',
 };
 
 /** 渲染某张错误表里的模板；params.hintCode 会按同一语言追加归因提示。 */

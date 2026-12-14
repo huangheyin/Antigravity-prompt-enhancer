@@ -29,7 +29,7 @@ if [[ "$MODE" == "symlink" ]]; then
   echo "Installed (symlink): $TARGET_DIR -> $REPO_DIR"
 else
   mkdir -p "$TARGET_DIR"
-  for item in plugin.json README.md LICENSE assets skills sidecars; do
+  for item in plugin.json README.md CHANGELOG.md LICENSE assets skills sidecars; do
     cp -R "$REPO_DIR/$item" "$TARGET_DIR/$item"
   done
   find "$TARGET_DIR" -name '*.test.mjs' -delete

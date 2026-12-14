@@ -38,7 +38,7 @@ if ($Symlink) {
     Write-Host "Installed (symlink): $TargetDir -> $RepoDir"
 } else {
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
-    foreach ($item in @("plugin.json", "README.md", "LICENSE", "assets", "skills", "sidecars")) {
+    foreach ($item in @("plugin.json", "README.md", "CHANGELOG.md", "LICENSE", "assets", "skills", "sidecars")) {
         $src = Join-Path $RepoDir $item
         $dst = Join-Path $TargetDir $item
         if (Test-Path $src -PathType Container) {

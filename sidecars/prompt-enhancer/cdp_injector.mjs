@@ -94,8 +94,8 @@ export function resolveDevToolsPortCandidates({
   return { files: existing, directPorts };
 }
 
-function createComposerOriginResolver(productRoots = [], env = process.env) {
-  let cachedOrigin = '';
+export function createComposerOriginResolver(productRoots = [], env = process.env, fetchJson = loopbackHttpJson) {
+  let cachedOrigins = null;
   let verifiedAt = 0;
 
   return async function resolveOrigin() {
@@ -104,7 +104,7 @@ function createComposerOriginResolver(productRoots = [], env = process.env) {
     const match = /^(127\.0\.0\.1|localhost|\[::1\]):([1-9]\d{0,4})$/.exec(address || '');
     if (!match || +match[2] > 65535 || !token) return null;
 
-    if (cachedOrigin && Date.now() - verifiedAt < 60_000) return cachedOrigin;
+    if (cachedOrigins?.length && Date.now() - verifiedAt < 60_000) return cachedOrigins;
 
     for (const root of productRoots) {
       let hub;
@@ -113,23 +113,49 @@ function createComposerOriginResolver(productRoots = [], env = process.env) {
       } catch {
         continue;
       }
-      if (hub?.httpPort !== +match[2] || !Number.isInteger(hub.httpsPort)) continue;
-      const origin = new URL(`https://127.0.0.1:${hub.httpsPort}`).origin;
+      if (hub?.httpPort !== +match[2]) continue;
+      // Antigravity v2.40.0+ serves the main hub page over http://127.0.0.1:<httpPort>,
+      // while v2.39.0 and earlier served it over https://127.0.0.1:<httpsPort>. Accept both.
+      const origins = [new URL(`http://127.0.0.1:${hub.httpPort}`).origin];
+      if (Number.isInteger(hub.httpsPort) && hub.httpsPort >= 1 && hub.httpsPort <= 65535) {
+        origins.push(new URL(`https://127.0.0.1:${hub.httpsPort}`).origin);
+      }
       try {
-        const res = await loopbackHttpJson(`http://${match[1]}:${match[2]}/healthz`, { timeoutMs: 2000 });
+        const res = await fetchJson(`http://${match[1]}:${match[2]}/healthz`, { timeoutMs: 2000 });
         if (res.ok || res.status > 0) {
-          cachedOrigin = origin;
+          cachedOrigins = origins;
           verifiedAt = Date.now();
-          return origin;
+          return origins;
         }
       } catch {
-        cachedOrigin = origin;
+        cachedOrigins = origins;
         verifiedAt = Date.now();
-        return origin;
+        return origins;
       }
     }
     return null;
   };
+}
+
+export function isSameLoopbackOrigin(urlA, expectedOrigins) {
+  const list = Array.isArray(expectedOrigins) ? expectedOrigins : (expectedOrigins ? [expectedOrigins] : []);
+  if (!list.length) return false;
+  try {
+    const a = new URL(urlA);
+    const loop = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+    if (!loop.has(a.hostname.toLowerCase())) return false;
+    for (const urlB of list) {
+      try {
+        const b = new URL(urlB);
+        if (a.protocol === b.protocol && a.port === b.port && loop.has(b.hostname.toLowerCase())) {
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------- In-Page Runtime Function (Serialized into Renderer via CDP) ----------------
@@ -185,10 +211,13 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
 
-  const isDarkTheme = () => {
+  // Theme is cached and only recomputed when <html> attributes / OS scheme change (or on the slow revalidation
+  // tick), so steady-state renders never call getComputedStyle (a forced style recalc on a streaming page).
+  let darkCache = null;
+  const computeDarkTheme = () => {
     const html = document.documentElement;
-    if (html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark') return true;
-    if (html.classList.contains('light') || html.getAttribute('data-theme') === 'light') return false;
+    if (html?.classList?.contains('dark') || html?.getAttribute?.('data-theme') === 'dark') return true;
+    if (html?.classList?.contains('light') || html?.getAttribute?.('data-theme') === 'light') return false;
     try {
       const bg = getComputedStyle(document.body).backgroundColor;
       const m = bg.match(/\d+/g);
@@ -199,6 +228,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     } catch {}
     return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
   };
+  const isDarkTheme = () => (darkCache === null ? (darkCache = computeDarkTheme()) : darkCache);
 
   const invokeSidecar = payload => new Promise(resolvePromise => {
     const fn = globalThis[bindingName];
@@ -294,14 +324,24 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
   };
 
-  const findMainComposerBox = () => {
-    const nonMain = '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
-    for (const ib of document.querySelectorAll('[data-testid="agent-input-box"]')) {
-      if (ib.closest(nonMain)) continue;
+  const INPUT_BOX_SEL = '[data-testid="agent-input-box"]';
+  const NON_MAIN_SEL = '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
+  let cachedIb = null;
+  const isUsableComposer = ib => Boolean(ib && ib.isConnected !== false && !ib.closest(NON_MAIN_SEL));
+  // Full scan: querySelectorAll + one getBoundingClientRect (forced layout) per candidate. Only runs on a cache
+  // miss, on focus moving to another composer, or on the slow revalidation tick.
+  const scanMainComposerBox = () => {
+    for (const ib of document.querySelectorAll(INPUT_BOX_SEL)) {
+      if (ib.closest(NON_MAIN_SEL)) continue;
       const r = ib.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) return ib;
     }
     return null;
+  };
+  const findMainComposerBox = (revalidate = false) => {
+    if (!revalidate && isUsableComposer(cachedIb)) return cachedIb;
+    cachedIb = scanMainComposerBox();
+    return cachedIb;
   };
 
   const findEditorEl = ib => {
@@ -637,6 +677,47 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     lastRenderSig = '';
   };
 
+  // Selection-scoped enhancement: if the user highlighted part of the draft, only that fragment is rewritten and
+  // spliced back in place. No floating menu / selectionchange listener — the existing button and Alt+E simply
+  // become selection-aware, so the feature costs nothing while idle.
+  const captureDraftSelection = editor => {
+    try {
+      if (!editor || editor.tagName === 'TEXTAREA' || editor.tagName === 'INPUT') return null;
+      const sel = window.getSelection?.();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+      const range = sel.getRangeAt(0);
+      if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null;
+      const wrap = document.createElement('div');
+      wrap.appendChild(range.cloneContents());
+      // Never splice across attachment chips: execCommand('insertText') would delete them.
+      for (const n of Array.from(wrap.querySelectorAll(DECORATOR_CANDIDATE))) {
+        if (looksLikeChip(n)) return null;
+      }
+      const text = String(sel.toString() || '').replace(/\u200B/g, '').trim();
+      if (text.length < 2) return null;
+      return { range: range.cloneRange(), text };
+    } catch {
+      return null;
+    }
+  };
+
+  const spliceSelection = async (ib, scoped, newText) => {
+    const editor = findEditorEl(ib);
+    if (!editor) return { ok: false, issue: 'no_editor' };
+    try {
+      editor.focus();
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(scoped.range);
+      document.execCommand('insertText', false, newText);
+      await new Promise(r => setTimeout(r, 20));
+      const probe = String(newText).trim().slice(0, 16);
+      return { ok: !probe || readEditorText(ib).includes(probe), issue: '' };
+    } catch {
+      return { ok: false, issue: 'write_failed' };
+    }
+  };
+
   const triggerEnhance = async (styleOverride = '') => {
     const ib = findMainComposerBox();
     if (!ib) {
@@ -671,6 +752,9 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       return;
     }
 
+    const scoped = captureDraftSelection(editorNow);
+    const partial = Boolean(scoped && scoped.text !== rawDraft.trim());
+
     closeMenu();
     isEnhancing = true;
     const reqId = `enh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -681,9 +765,11 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     const convId = readConversationId();
     const workspaceHint = readWorkspaceHint();
     const projectId = readProjectId();
-    const sourcePrompt = (undoSnapshot?.rawText && rawDraft === String(undoSnapshot.enhancedText || '').trim())
-      ? undoSnapshot.rawText
-      : rawDraft;
+    const sourcePrompt = partial
+      ? scoped.text
+      : (undoSnapshot?.rawText && rawDraft === String(undoSnapshot.enhancedText || '').trim())
+        ? undoSnapshot.rawText
+        : rawDraft;
 
     const res = await invokeSidecar({
       action: 'enhance',
@@ -694,6 +780,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       workspaceHint,
       projectId,
       styleOverride,
+      scope: partial ? 'selection' : 'draft',
     });
 
     if (disposed || activeRequestId !== reqId) return;
@@ -714,11 +801,13 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
 
     const latestIb = findMainComposerBox() || ib;
-    const wr = await replaceEditorText(latestIb, res.enhancedPrompt);
+    const wr = partial
+      ? await spliceSelection(latestIb, scoped, res.enhancedPrompt)
+      : await replaceEditorText(latestIb, res.enhancedPrompt);
     if (wr.ok) {
       undoSnapshot = {
-        rawText: sourcePrompt,
-        enhancedText: res.enhancedPrompt,
+        rawText: partial ? rawDraft : sourcePrompt,
+        enhancedText: partial ? readEditorText(latestIb) : res.enhancedPrompt,
         convId,
       };
       const fileCount = res.context?.matchedFiles?.length || 0;
@@ -727,6 +816,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
         : tr('已完成结构化增强');
       const notice = res.fallbackCode ? trErr(res.fallbackCode, res.fallbackParams, res.fallbackNotice) : res.fallbackNotice;
       const parts = [notice || wsBadge];
+      if (partial) parts.unshift(tr('已增强选中片段'));
       if (String(res.context?.workspaceSource || '').startsWith('recent')) {
         parts.push(tr('工作区由最近会话推测'));
       }
@@ -800,7 +890,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     menuEl.shadowRoot.innerHTML = `
       <style>
         .pop {
-          position:fixed; bottom:${bottomPx}px; right:${rightPx}px; width:286px; z-index:2147483644;
+          position:fixed; bottom:${bottomPx}px; right:${rightPx}px; width:292px; max-height:min(78vh, 540px); overflow-y:auto; z-index:2147483644;
           border-radius:14px; padding:10px;
           font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
           background:${dark ? 'rgba(18,23,38,0.95)' : 'rgba(255,255,255,0.97)'};
@@ -868,6 +958,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     `;
 
     for (const btn of menuEl.shadowRoot.querySelectorAll('.item')) {
+      // Preserve editor focus and text selection so "Enhance now" keeps selection-scoped fragments intact.
+      btn.onmousedown = ev => ev.preventDefault();
       btn.onclick = ev => {
         ev.stopPropagation();
         const runStyle = ev.target?.getAttribute?.('data-run-style');
@@ -897,6 +989,66 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     }
   };
 
+  // ---------------- Event-driven scheduling (replaces the old 650 ms DOM poll) ----------------
+  const HAS_MO = typeof MutationObserver === 'function';
+  const nextFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : cb => setTimeout(cb, 16);
+  let revalidateNext = false;
+  let syncQueued = false;
+  let syncForce = false;
+  let themeObserver = null;
+  let mountObserver = null;
+  let seekObserver = null;
+  let lastSeekAt = 0;
+
+  const scheduleSync = (force = false) => {
+    syncForce = syncForce || force;
+    if (syncQueued || disposed) return;
+    syncQueued = true;
+    nextFrame(() => {
+      syncQueued = false;
+      const f = syncForce;
+      syncForce = false;
+      if (!disposed) syncButton(f);
+    });
+  };
+
+  const invalidateTheme = () => {
+    darkCache = null;
+    lastRenderSig = '';
+    scheduleSync(true);
+  };
+
+  // Re-mount within the same frame when React re-renders the footer and drops our host (non-subtree observer).
+  const watchMount = container => {
+    if (!HAS_MO || !container) return;
+    mountObserver?.disconnect();
+    mountObserver = new MutationObserver(() => {
+      if (hostEl && !hostEl.isConnected) scheduleSync(true);
+    });
+    mountObserver.observe(container, { childList: true });
+    if (container.parentElement) mountObserver.observe(container.parentElement, { childList: true });
+  };
+
+  // "Seek mode": only alive while no composer is mounted (fresh reload, settings page). Mutation batches are
+  // throttled to one cheap querySelector (no layout) per 120 ms; it disconnects as soon as the button mounts.
+  const startSeek = () => {
+    if (!HAS_MO || seekObserver || disposed) return;
+    seekObserver = new MutationObserver(() => {
+      const now = Date.now();
+      if (now - lastSeekAt < 120) return;
+      lastSeekAt = now;
+      if (document.querySelector(INPUT_BOX_SEL)) {
+        revalidateNext = true;
+        scheduleSync(true);
+      }
+    });
+    seekObserver.observe(document, { childList: true, subtree: true });
+  };
+  const stopSeek = () => {
+    seekObserver?.disconnect();
+    seekObserver = null;
+  };
+
   const syncButton = (force = false) => {
     if (disposed || settings.enabled === false) {
       closeMenu();
@@ -905,11 +1057,11 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       return;
     }
 
-    // The sidecar pings us through readContextSnapshot() on every CDP tick (~2.8s).
+    // The sidecar pings us through readContextSnapshot() on every CDP tick.
     // A binding left over from a dead CDP session stays callable but never answers, so
     // use heartbeat staleness to drop the button instead of leaving an orphaned control
     // that only pops an error toast on click.
-    const heartbeatFresh = lastBeatAt > 0 && Date.now() - lastBeatAt < 9000;
+    const heartbeatFresh = lastBeatAt > 0 && Date.now() - lastBeatAt < 12_000;
     if (typeof globalThis[bindingName] !== 'function' || !heartbeatFresh) {
       closeMenu();
       hostEl?.remove();
@@ -917,12 +1069,15 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       return;
     }
 
-    const ib = findMainComposerBox();
+    const ib = findMainComposerBox(revalidateNext);
+    revalidateNext = false;
     if (!ib) {
       hostEl?.remove();
       hostEl = null;
+      startSeek();
       return;
     }
+    stopSeek();
 
     // Fast path on steady-state ticks: avoid findMountAnchor/getComputedStyle when already mounted inside active composer
     const alreadyMounted = Boolean(hostEl && hostEl.isConnected && ib.contains(hostEl));
@@ -943,6 +1098,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       } else {
         anchor.container.appendChild(hostEl);
       }
+      watchMount(anchor.container);
       force = true;
     }
 
@@ -1051,6 +1207,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
 
     const mainBtn = hostEl.shadowRoot.querySelector('.main-btn');
     if (mainBtn) {
+      // Keep editor focus + text selection alive so a highlighted fragment can be enhanced in place.
+      mainBtn.onmousedown = ev => ev.preventDefault();
       mainBtn.onclick = ev => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1060,6 +1218,7 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
 
     const caretBtn = hostEl.shadowRoot.querySelector('.caret-btn');
     if (caretBtn) {
+      caretBtn.onmousedown = ev => ev.preventDefault();
       caretBtn.onclick = ev => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1085,14 +1244,12 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     const isModShiftE = (ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.code === 'KeyE' || ev.key?.toLowerCase() === 'e');
     if (!isAltE && !isModShiftE) return;
 
-    const ib = findMainComposerBox();
-    if (!ib) return;
-    const active = document.activeElement;
-    if (active && ib.contains(active)) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      void triggerEnhance();
-    }
+    const ib = document.activeElement?.closest?.(INPUT_BOX_SEL);
+    if (!isUsableComposer(ib)) return;
+    cachedIb = ib;
+    ev.preventDefault();
+    ev.stopPropagation();
+    void triggerEnhance();
   };
 
   const onOutsidePointerDown = ev => {
@@ -1102,17 +1259,46 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
     closeMenu();
   };
 
-  const onComposerInput = () => {
-    syncButton(false);
+  // Keystrokes outside a composer are ignored; inside one, renders are coalesced to one per animation frame.
+  const onComposerInput = ev => {
+    if (ev?.target?.closest?.(INPUT_BOX_SEL)) scheduleSync(false);
+  };
+
+  // Focusing another composer (split view / new tab) re-targets the button immediately instead of on the next tick.
+  const onFocusIn = ev => {
+    const ib = ev?.target?.closest?.(INPUT_BOX_SEL);
+    if (ib && ib !== cachedIb && isUsableComposer(ib)) {
+      cachedIb = ib;
+      scheduleSync(true);
+    }
   };
 
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('pointerdown', onOutsidePointerDown, true);
   document.addEventListener('input', onComposerInput, true);
+  document.addEventListener('focusin', onFocusIn, true);
 
+  const ensureThemeObserver = () => {
+    if (!HAS_MO || themeObserver || !document.documentElement) return;
+    themeObserver = new MutationObserver(invalidateTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
+  };
+  ensureThemeObserver();
+  const schemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  schemeQuery?.addEventListener?.('change', invalidateTheme);
+
+  // Safety net only (React may replace the composer without touching our observers). Steady-state ticks hit the
+  // cached fast path; every 4th tick does a full revalidation (composer visibility + theme).
+  let tickNo = 0;
   const pollTimer = setInterval(() => {
-    if (!disposed) syncButton(false);
-  }, 650);
+    if (disposed) return;
+    ensureThemeObserver();
+    if (++tickNo % 4 === 0) {
+      revalidateNext = true;
+      darkCache = null;
+    }
+    syncButton(false);
+  }, 1500);
 
   syncButton(true);
 
@@ -1185,6 +1371,11 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onOutsidePointerDown, true);
       document.removeEventListener('input', onComposerInput, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+      schemeQuery?.removeEventListener?.('change', invalidateTheme);
+      themeObserver?.disconnect();
+      mountObserver?.disconnect();
+      stopSeek();
       for (const cb of pendingCalls.values()) cb({ ok: false, error: '插件已卸载或重载' });
       pendingCalls.clear();
       closeMenu();
@@ -1196,7 +1387,8 @@ export function pageInstallPromptEnhancerRuntime(bootConfig) {
   };
 
   globalThis[runtimeGlobal] = api;
-  return { status: 'installed', owner };
+  const snap = typeof globalThis[bindingName] === 'function' ? api.readContextSnapshot() : null;
+  return { status: 'installed', owner, snap };
 }
 
 // ---------------- Host-Side CDP Connection Manager ----------------
@@ -1206,15 +1398,23 @@ export function startPromptEnhancerInjector({
   getSettings,
   onInvoke,
   onStatus,
+  resolvePorts = resolveDevToolsPortCandidates,
 } = {}) {
   ensureNoProxyLoopback();
   const sockets = new Map();
   const resolveOrigin = createComposerOriginResolver(productRoots);
   let stopped = false;
   let busy = false;
+  let tickQueued = false;
+  let targetsDirty = true;
+  let lastTargetScanAt = 0;
   let cdpState = 'initializing';
   let lastError = '';
   let lastActivePageSnapshot = { convId: '', workspaceHint: '', hasComposer: false };
+  let browserWs = null;
+  let browserPort = '';
+  let browserNextId = 1;
+  let tickTimer = null;
 
   const emitStatus = () => {
     onStatus?.({
@@ -1225,13 +1425,72 @@ export function startPromptEnhancerInjector({
     });
   };
 
+  const scheduleTick = (delayMs = 25, dirty = true) => {
+    if (dirty) targetsDirty = true;
+    if (stopped || tickTimer) return;
+    tickTimer = setTimeout(() => {
+      tickTimer = null;
+      void tick();
+    }, delayMs);
+    tickTimer.unref?.();
+  };
+
+  const closeBrowserWs = () => {
+    const ws = browserWs;
+    browserWs = null;
+    browserPort = '';
+    if (ws) {
+      try { ws.close(); } catch {}
+    }
+  };
+
+  const ensureBrowserWatch = async port => {
+    if (stopped || !port) return;
+    if (browserWs && browserPort === port && browserWs.readyState <= 1) return;
+    closeBrowserWs();
+    try {
+      const ver = await loopbackHttpJson(`http://127.0.0.1:${port}/json/version`, { timeoutMs: 1500 });
+      const wsUrl = ver?.data?.webSocketDebuggerUrl;
+      if (!ver.ok || !wsUrl || stopped) return;
+      const ws = new WebSocket(wsUrl);
+      browserWs = ws;
+      browserPort = port;
+      ws.onopen = () => {
+        if (stopped || browserWs !== ws) { try { ws.close(); } catch {} return; }
+        try {
+          ws.send(JSON.stringify({ id: browserNextId++, method: 'Target.setDiscoverTargets', params: { discover: true } }));
+        } catch {}
+      };
+      ws.onmessage = event => {
+        try {
+          const msg = JSON.parse(String(event.data));
+          if (msg.method === 'Target.targetCreated' || msg.method === 'Target.targetInfoChanged' || msg.method === 'Target.targetDestroyed') {
+            const info = msg.params?.targetInfo;
+            if (!info || info.type === 'page' || msg.method === 'Target.targetDestroyed') {
+              scheduleTick(30, true);
+            }
+          }
+        } catch {}
+      };
+      ws.onerror = ws.onclose = () => {
+        if (browserWs === ws) {
+          browserWs = null;
+          browserPort = '';
+          targetsDirty = true;
+        }
+      };
+    } catch {}
+  };
+
   const retire = (entry, id) => {
     if (entry.closed) return;
     entry.closed = true;
+    if (entry.syncTimer) { clearTimeout(entry.syncTimer); entry.syncTimer = null; }
     for (const cb of entry.pending.values()) cb(undefined);
     entry.pending.clear();
     try { entry.ws.close(); } catch {}
     if (sockets.get(id) === entry) sockets.delete(id);
+    targetsDirty = true;
     emitStatus();
   };
 
@@ -1266,6 +1525,16 @@ export function startPromptEnhancerInjector({
     return res?.result?.value;
   };
 
+  const scheduleEntrySync = (entry, delayMs = 0) => {
+    if (stopped || entry.closed || !entry.ready || !entry.context) return;
+    if (entry.syncTimer) return;
+    entry.syncTimer = setTimeout(() => {
+      entry.syncTimer = null;
+      void syncEntry(entry).then(() => emitStatus()).catch(() => {});
+    }, delayMs);
+    entry.syncTimer.unref?.();
+  };
+
   const attachTarget = async target => {
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     const entry = {
@@ -1276,6 +1545,10 @@ export function startPromptEnhancerInjector({
       frameId: null,
       origin: new URL(target.url).origin,
       lastSettingsJson: '',
+      ready: false,
+      syncing: false,
+      resyncQueued: false,
+      syncTimer: null,
       closed: false,
     };
 
@@ -1301,6 +1574,8 @@ export function startPromptEnhancerInjector({
           if (ctx?.auxData?.isDefault && ctx.auxData.frameId === entry.frameId) {
             entry.context = ctx.origin === entry.origin ? ctx.uniqueId : null;
             entry.lastSettingsJson = '';
+            // Push-first recovery on page reload / navigation: inject immediately without waiting for the next poll.
+            if (entry.context && entry.ready) scheduleEntrySync(entry, 10);
           }
         } else if (
           msg.method === 'Runtime.executionContextsCleared'
@@ -1308,6 +1583,8 @@ export function startPromptEnhancerInjector({
         ) {
           entry.context = null;
           entry.lastSettingsJson = '';
+        } else if (msg.method === 'Page.domContentEventFired') {
+          if (entry.context && entry.ready) scheduleEntrySync(entry, 0);
         } else if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === BINDING_NAME) {
           Promise.resolve()
             .then(() => onInvoke?.(JSON.parse(msg.params.payload)))
@@ -1335,23 +1612,18 @@ export function startPromptEnhancerInjector({
 
     const tree = await sendCdp(entry, 'Page.getFrameTree', {});
     entry.frameId = tree?.frameTree?.frame?.id || null;
-    if (!entry.frameId || !(await sendCdp(entry, 'Runtime.enable', {}))) {
+    if (!entry.frameId) {
+      retire(entry, target.id);
+      return null;
+    }
+    await sendCdp(entry, 'Page.enable', {});
+    if (!(await sendCdp(entry, 'Runtime.enable', {}))) {
       retire(entry, target.id);
       return null;
     }
     await sendCdp(entry, 'Runtime.addBinding', { name: BINDING_NAME });
+    entry.ready = true;
     return entry;
-  };
-
-  const isSameLoopbackOrigin = (urlA, urlB) => {
-    try {
-      const a = new URL(urlA);
-      const b = new URL(urlB);
-      const loop = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-      return a.protocol === b.protocol && a.port === b.port && loop.has(a.hostname) && loop.has(b.hostname);
-    } catch {
-      return false;
-    }
   };
 
   let lastKnownPort = '';
@@ -1361,7 +1633,7 @@ export function startPromptEnhancerInjector({
   const discoverPages = async () => {
     const now = Date.now();
     if (!cachedPorts.length || now - lastPortsScanAt > 15_000) {
-      const { files, directPorts } = resolveDevToolsPortCandidates();
+      const { files, directPorts } = resolvePorts();
       const ports = [];
       const addPort = p => {
         const s = String(p || '').trim();
@@ -1384,15 +1656,16 @@ export function startPromptEnhancerInjector({
       return [];
     }
 
-    const expectedOrigin = await resolveOrigin();
+    const expectedOrigins = await resolveOrigin();
     for (const port of ports) {
       try {
         const res = await loopbackHttpJson(`http://127.0.0.1:${port}/json/list`, { timeoutMs: 2500 });
         if (!res.ok || !Array.isArray(res.data)) continue;
         lastKnownPort = port;
+        void ensureBrowserWatch(port);
         const pages = res.data.filter(t => {
           if (t?.type !== 'page' || !t.id || !t.url || !t.webSocketDebuggerUrl) return false;
-          if (expectedOrigin) return isSameLoopbackOrigin(t.url, expectedOrigin);
+          if (expectedOrigins?.length) return isSameLoopbackOrigin(t.url, expectedOrigins);
           return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(t.url) && !/sidecar/i.test(t.url);
         });
         cdpState = 'ok';
@@ -1413,77 +1686,112 @@ export function startPromptEnhancerInjector({
   };
 
   const syncEntry = async entry => {
-    if (!entry.context) return;
-    const curSettings = getSettings?.() || {};
-    const settingsJson = JSON.stringify(curSettings);
-
-    // Single combined CDP roundtrip on steady state (avoids checkExpr + readContextSnapshot ping-pong)
-    const probeExpr = `(() => {
-      const r = globalThis.${RUNTIME_GLOBAL};
-      if (!r || r.owner !== ${JSON.stringify(INSTANCE_ID)} || r.disposed) return { installed: false };
-      return { installed: true, snap: r.readContextSnapshot() };
-    })()`;
-    const probe = await evaluateInPage(entry, probeExpr, 3000);
-
-    if (!probe?.installed) {
-      const bootPayload = {
-        owner: INSTANCE_ID,
-        bindingName: BINDING_NAME,
-        runtimeGlobal: RUNTIME_GLOBAL,
-        initialSettings: curSettings,
-        stylesCatalog: STYLE_PRESETS,
-        messages: PAGE_EN,
-        errorMessages: { zh: ERROR_ZH, en: ERROR_EN },
-      };
-      const installExpr = `(${pageInstallPromptEnhancerRuntime.toString()})(${JSON.stringify(bootPayload)})`;
-      await evaluateInPage(entry, installExpr, 6000);
-      entry.lastSettingsJson = settingsJson;
-      const snap = await evaluateInPage(entry, `globalThis.${RUNTIME_GLOBAL}?.readContextSnapshot()`, 2500);
-      if (snap && typeof snap === 'object' && snap.hasComposer) {
-        lastActivePageSnapshot = snap;
-      }
+    if (stopped || entry.closed || !entry.context || !entry.ready) return;
+    if (entry.syncing) {
+      entry.resyncQueued = true;
       return;
     }
+    entry.syncing = true;
+    try {
+      const curSettings = getSettings?.() || {};
+      const settingsJson = JSON.stringify(curSettings);
 
-    if (entry.lastSettingsJson !== settingsJson) {
-      await evaluateInPage(
-        entry,
-        `globalThis.${RUNTIME_GLOBAL}?.updateConfig(${settingsJson})`,
-        4000,
-      );
-      entry.lastSettingsJson = settingsJson;
-    }
+      // Single combined CDP roundtrip on steady state (avoids checkExpr + readContextSnapshot ping-pong)
+      const probeExpr = `(() => {
+        const r = globalThis.${RUNTIME_GLOBAL};
+        if (!r || r.owner !== ${JSON.stringify(INSTANCE_ID)} || r.disposed) return { installed: false };
+        return { installed: true, snap: r.readContextSnapshot() };
+      })()`;
+      const probe = await evaluateInPage(entry, probeExpr, 3000);
+      if (stopped || entry.closed || !entry.context) return;
 
-    if (probe.snap && typeof probe.snap === 'object' && probe.snap.hasComposer) {
-      lastActivePageSnapshot = probe.snap;
+      if (!probe?.installed) {
+        const bootPayload = {
+          owner: INSTANCE_ID,
+          bindingName: BINDING_NAME,
+          runtimeGlobal: RUNTIME_GLOBAL,
+          initialSettings: curSettings,
+          stylesCatalog: STYLE_PRESETS,
+          messages: PAGE_EN,
+          errorMessages: { zh: ERROR_ZH, en: ERROR_EN },
+        };
+        const installExpr = `(${pageInstallPromptEnhancerRuntime.toString()})(${JSON.stringify(bootPayload)})`;
+        const installRes = await evaluateInPage(entry, installExpr, 6000);
+        entry.lastSettingsJson = settingsJson;
+        const snap = installRes?.snap || await evaluateInPage(entry, `globalThis.${RUNTIME_GLOBAL}?.readContextSnapshot()`, 2500);
+        if (snap && typeof snap === 'object' && snap.hasComposer) {
+          lastActivePageSnapshot = snap;
+        }
+        return;
+      }
+
+      if (entry.lastSettingsJson !== settingsJson) {
+        await evaluateInPage(
+          entry,
+          `globalThis.${RUNTIME_GLOBAL}?.updateConfig(${settingsJson})`,
+          4000,
+        );
+        entry.lastSettingsJson = settingsJson;
+      }
+
+      if (probe.snap && typeof probe.snap === 'object' && probe.snap.hasComposer) {
+        lastActivePageSnapshot = probe.snap;
+      }
+    } finally {
+      entry.syncing = false;
+      if (entry.resyncQueued && !stopped && !entry.closed && entry.context) {
+        entry.resyncQueued = false;
+        scheduleEntrySync(entry, 15);
+      }
     }
   };
 
   const tick = async () => {
-    if (stopped || busy) return;
+    if (stopped) return;
+    if (busy) {
+      tickQueued = true;
+      return;
+    }
     busy = true;
     try {
-      const pages = await discoverPages();
-      const validIds = new Set(pages.map(p => p.id));
-      for (const [id, entry] of sockets.entries()) {
-        if (!validIds.has(id)) retire(entry, id);
-      }
-      for (const p of pages) {
-        let entry = sockets.get(p.id);
-        if (!entry) {
-          entry = await attachTarget(p).catch(() => null);
+      const now = Date.now();
+      const browserWatchActive = Boolean(browserWs && browserWs.readyState === 1 && sockets.size > 0);
+      const shouldScanTargets = targetsDirty || !browserWatchActive || (now - lastTargetScanAt > 15_000);
+      if (shouldScanTargets) {
+        targetsDirty = false;
+        lastTargetScanAt = now;
+        const pages = await discoverPages();
+        const validIds = new Set(pages.map(p => p.id));
+        for (const [id, entry] of sockets.entries()) {
+          if (!validIds.has(id)) retire(entry, id);
         }
-        if (entry) {
+        for (const p of pages) {
+          let entry = sockets.get(p.id);
+          if (!entry) {
+            entry = await attachTarget(p).catch(() => null);
+          }
+          if (entry) {
+            await syncEntry(entry);
+          }
+        }
+      } else {
+        for (const entry of sockets.values()) {
           await syncEntry(entry);
         }
       }
       emitStatus();
     } finally {
       busy = false;
+      if (tickQueued && !stopped) {
+        tickQueued = false;
+        scheduleTick(15, false);
+      }
     }
   };
 
-  const interval = setInterval(() => { void tick(); }, 2800);
+  // Heartbeat & safety fallback: 4s interval (well within the 12s page heartbeat window) with no /json/list HTTP
+  // polling while Target.setDiscoverTargets is active.
+  const interval = setInterval(() => { void tick(); }, 4000);
   interval.unref?.();
   void tick();
 
@@ -1511,6 +1819,8 @@ export function startPromptEnhancerInjector({
     stop: async () => {
       stopped = true;
       clearInterval(interval);
+      if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+      closeBrowserWs();
       for (const [id, entry] of sockets.entries()) {
         try {
           if (entry.context) {

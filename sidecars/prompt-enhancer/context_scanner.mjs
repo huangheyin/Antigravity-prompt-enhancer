@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import http from 'node:http';
 import { homedir } from 'node:os';
@@ -631,36 +631,167 @@ function scanDirectoryIndex(wsPath) {
     const rootGeneric = techStack === '通用代码/文档工作区';
     techStack = `${rootGeneric ? '多项目工作区' : techStack}；子项目: ${subProjects.join('；')}`;
   }
-  const record = { at: now, treeLines, allFiles, techStack, projectRules, testCommand };
+  const record = { at: now, treeLines, allFiles, techStack, projectRules, testCommand, subProjectDirs };
   setBoundedCache(workspaceIndexCache, wsPath, record);
   return record;
 }
 
-function readGitDirtyFiles(wsPath, timeoutMs = 800) {
-  const cached = gitDirtyCache.get(wsPath);
-  if (cached && Date.now() - cached.at < 2500) return Promise.resolve(cached.files);
-  if (!existsSync(join(wsPath, '.git'))) return Promise.resolve([]);
+const GIT_SAFE_ARGS = ['-c', 'core.quotepath=false', '-c', 'safe.directory=*'];
+
+function runGitArgs(cwd, args, timeoutMs = 900) {
   return new Promise(resolvePromise => {
-    let stdout = '';
-    let done = false;
-    const finish = files => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      setBoundedCache(gitDirtyCache, wsPath, { at: Date.now(), files });
-      resolvePromise(files);
-    };
-    const child = spawn('git', ['status', '--porcelain', '-u'], {
-      cwd: wsPath, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const timer = setTimeout(() => { try { child.kill(); } catch {} finish([]); }, timeoutMs);
-    child.stdout?.on('data', d => { stdout += d.toString('utf8'); });
-    child.on('error', () => finish([]));
-    child.on('close', code => {
-      if (code !== 0) return finish([]);
-      finish(stdout.split(/\r?\n/).map(l => l.slice(3).trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/')).filter(Boolean).slice(0, 12));
+    execFile('git', [...GIT_SAFE_ARGS, ...args], {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 256 * 1024,
+      windowsHide: true,
+      encoding: 'utf8',
+    }, (err, stdout) => {
+      resolvePromise(err ? '' : String(stdout || ''));
     });
   });
+}
+
+function findAncestorGitRoot(dir) {
+  let cur = resolve(dir);
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(cur, '.git'))) return cur;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+function discoverGitTargets(wsPath, subProjectDirs = []) {
+  const ancestor = findAncestorGitRoot(wsPath);
+  if (ancestor) {
+    const rel = relative(ancestor, wsPath).replace(/\\/g, '/');
+    return [{ root: ancestor, wsPrefix: '', subPrefix: rel && rel !== '.' ? `${rel}/` : '', label: basename(ancestor) }];
+  }
+  const seen = new Set();
+  const targets = [];
+  const pushChild = name => {
+    if (!name || seen.has(name)) return;
+    const full = join(wsPath, name);
+    if (existsSync(join(full, '.git'))) {
+      seen.add(name);
+      targets.push({ root: full, wsPrefix: `${name}/`, subPrefix: '', label: name });
+    }
+  };
+  for (const d of subProjectDirs) pushChild(d);
+  if (targets.length < 6) {
+    try {
+      for (const it of readdirSync(wsPath, { withFileTypes: true })) {
+        if (targets.length >= 6) break;
+        if (it.isDirectory() && !IGNORED_DIRS.has(it.name)) pushChild(it.name);
+      }
+    } catch {}
+  }
+  return targets;
+}
+
+function parseGitStatusZ(raw) {
+  const tokens = String(raw || '').split('\0');
+  let branch = '';
+  const entries = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    if (tok.startsWith('## ')) {
+      const b = tok.slice(3).split('...')[0].trim();
+      branch = b.replace(/^No commits yet on\s+/i, '').replace(/\s+\[.*\]$/, '');
+      continue;
+    }
+    if (tok.length < 4) continue;
+    const xy = tok.slice(0, 2);
+    const code = xy === '??' ? '?' : (xy[0] !== ' ' ? xy[0] : xy[1]);
+    const path = tok.slice(3).replace(/\\/g, '/');
+    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+      i++; // git status -z emits newPath\0oldPath\0 for renames/copies
+    }
+    if (path) entries.push({ path, status: code });
+  }
+  return { branch, entries };
+}
+
+function normalizeNumstatPath(rawPath) {
+  return String(rawPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\{[^}]*?\s*=>\s*([^}]*)\}/g, '$1')
+    .replace(/^.*\s=>\s/, '')
+    .replace(/\/+/g, '/');
+}
+
+function parseGitNumstat(raw) {
+  const stats = new Map();
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    if (!line) continue;
+    const parts = line.split('\t');
+    if (parts.length < 3) continue;
+    const added = parts[0] === '-' ? 0 : Number.parseInt(parts[0], 10) || 0;
+    const deleted = parts[1] === '-' ? 0 : Number.parseInt(parts[1], 10) || 0;
+    const p = normalizeNumstatPath(parts.slice(2).join('\t'));
+    if (p) stats.set(p, { added, deleted });
+  }
+  return stats;
+}
+
+function mapRepoRelToWs(repoRelPath, wsPrefix, subPrefix) {
+  const clean = repoRelPath.replace(/\\/g, '/');
+  if (subPrefix) {
+    if (clean.startsWith(subPrefix)) return clean.slice(subPrefix.length);
+    return clean;
+  }
+  return wsPrefix ? `${wsPrefix}${clean}` : clean;
+}
+
+async function readSingleRepoGit(target, timeoutMs = 900) {
+  const scopeArgs = target.subPrefix ? ['--', target.subPrefix.replace(/\/$/, '')] : [];
+  const [statusRaw, diffRaw, logRaw] = await Promise.all([
+    runGitArgs(target.root, ['status', '--porcelain=v1', '-z', '-b', '-u', ...scopeArgs], timeoutMs),
+    runGitArgs(target.root, ['diff', '--numstat', 'HEAD', ...scopeArgs], timeoutMs),
+    runGitArgs(target.root, ['log', '-n', '3', '--pretty=format:%s'], Math.min(timeoutMs, 650)),
+  ]);
+  const { branch, entries } = parseGitStatusZ(statusRaw);
+  const statsMap = parseGitNumstat(diffRaw);
+  const dirty = entries.slice(0, 12).map(e => {
+    const st = statsMap.get(e.path);
+    return {
+      path: mapRepoRelToWs(e.path, target.wsPrefix, target.subPrefix),
+      status: e.status,
+      added: st?.added || 0,
+      deleted: st?.deleted || 0,
+    };
+  });
+  const recentCommits = String(logRaw || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 3);
+  return { name: target.label, branch, dirty, recentCommits };
+}
+
+async function readGitContext(wsPath, subProjectDirs = [], timeoutMs = 900) {
+  const cached = gitDirtyCache.get(wsPath);
+  if (cached && Date.now() - cached.at < 2500) return cached.data;
+  const targets = discoverGitTargets(wsPath, subProjectDirs);
+  if (!targets.length) return { dirtyFiles: [], repos: [] };
+
+  const repos = (await Promise.all(targets.map(t => readSingleRepoGit(t, timeoutMs))))
+    .filter(r => r.branch || r.dirty.length || r.recentCommits.length);
+  const dirtyFiles = [];
+  const seen = new Set();
+  for (const r of repos) {
+    for (const d of r.dirty) {
+      if (!seen.has(d.path)) {
+        seen.add(d.path);
+        dirtyFiles.push(d.path);
+        if (dirtyFiles.length >= 16) break;
+      }
+    }
+    if (dirtyFiles.length >= 16) break;
+  }
+  const data = { dirtyFiles, repos };
+  setBoundedCache(gitDirtyCache, wsPath, { at: Date.now(), data });
+  return data;
 }
 
 const EXT_NOISE_TOKENS = new Set(['mjs', 'cjs', 'jsx', 'tsx', 'json', 'yaml', 'yml', 'toml', 'html', 'css', 'scss', 'md', 'txt', 'py', 'go', 'rs', 'ts', 'js', 'java', 'ps1', 'sh']);
@@ -712,6 +843,7 @@ export function matchRelevantFiles(allFiles, rawPrompt, gitDirtyFiles = [], maxH
 
   const dirtySet = new Set((gitDirtyFiles || []).map(f => f.toLowerCase()));
   const wantsDocsOrMeta = /readme|changelog|license|markdown|plugin\.json|package\.json|文档|说明|手册|更新日志/i.test(text);
+  const wantsGitFocus = /刚刚|刚才|改动|修改|未提交|暂存|diff|git|变更|最近改/i.test(text);
   const scored = [];
 
   for (const file of allFiles) {
@@ -738,7 +870,7 @@ export function matchRelevantFiles(allFiles, rawPrompt, gitDirtyFiles = [], maxH
     score += Math.min(hintScore, 8);
     if (!wantsDocsOrMeta && isDocOrMeta && score > 0) score *= 0.45;
     if (dirtySet.has(lf)) {
-      if (!isDocOrMeta) score += 3.5;
+      if (!isDocOrMeta) score += wantsGitFocus ? 6 : 3.5;
       else if (wantsDocsOrMeta || score >= 4) score += 2;
     }
 
@@ -793,7 +925,7 @@ export async function collectEnhancementContext({
 
   const baseEmpty = (workspaceLabel, source) => ({
     hasWorkspace: false, workspacePath: '', workspaceLabel, source,
-    techStack: '', treeLines: [], matchedFiles: [], gitDirtyFiles: [],
+    techStack: '', treeLines: [], matchedFiles: [], gitDirtyFiles: [], git: { repos: [] },
     projectRules: '', testCommand: '', fileSymbols: [],
     recentTurns, recentTurnsSource: turnsSource, totalIndexedFiles: 0,
   });
@@ -804,9 +936,11 @@ export async function collectEnhancementContext({
   if (!ws.workspacePath || !existsSync(ws.workspacePath)) return baseEmpty('全局对话', ws.source);
 
   const idx = scanDirectoryIndex(ws.workspacePath);
-  const gitDirtyFiles = await readGitDirtyFiles(ws.workspacePath);
+  const git = await readGitContext(ws.workspacePath, idx.subProjectDirs);
+  const gitDirtyFiles = git.dirtyFiles;
   const matchedFiles = matchRelevantFiles(idx.allFiles, rawPrompt, gitDirtyFiles, 8);
-  const fileSymbols = extractFileSymbols(ws.workspacePath, matchedFiles, 2);
+  const symbolCandidates = [...new Set([...matchedFiles, ...gitDirtyFiles])];
+  const fileSymbols = extractFileSymbols(ws.workspacePath, symbolCandidates, 3);
 
   return {
     hasWorkspace: true,
@@ -817,6 +951,7 @@ export async function collectEnhancementContext({
     treeLines: idx.treeLines,
     matchedFiles,
     gitDirtyFiles,
+    git: { repos: git.repos },
     projectRules: idx.projectRules,
     testCommand: idx.testCommand,
     fileSymbols,
@@ -840,7 +975,22 @@ export function formatContextBlockForLlm(ctx) {
     if (ctx.fileSymbols?.length) {
       lines.push(`- 关键文件导出/顶层符号摘要: ${ctx.fileSymbols.map(s => `\`${s.file}\` (${s.symbols.join(', ')})`).join('；')}`);
     }
-    if (ctx.gitDirtyFiles?.length) lines.push(`- 当前 Git 未提交变更文件: ${ctx.gitDirtyFiles.map(f => `\`${f}\``).join(', ')}`);
+    if (ctx.git?.repos?.length) {
+      const repoNotes = [];
+      for (const r of ctx.git.repos.slice(0, 4)) {
+        const prefix = ctx.git.repos.length > 1 ? `${r.name}` : '';
+        const head = [prefix, r.branch ? `(${r.branch})` : ''].filter(Boolean).join('');
+        const changes = r.dirty.slice(0, 8).map(d => {
+          const stat = (d.added || d.deleted) ? ` +${d.added}/-${d.deleted}` : '';
+          return `\`${d.path}\`[${d.status}${stat}]`;
+        }).join(', ');
+        const commits = r.recentCommits?.length ? `；最近提交: ${r.recentCommits.slice(0, 2).join(' | ')}` : '';
+        repoNotes.push(`${head ? head + ': ' : ''}${changes || '工作区干净'}${commits}`);
+      }
+      lines.push(`- Git 仓库动态: ${repoNotes.join(' ； ')}`);
+    } else if (ctx.gitDirtyFiles?.length) {
+      lines.push(`- 当前 Git 未提交变更文件: ${ctx.gitDirtyFiles.map(f => `\`${f}\``).join(', ')}`);
+    }
     if (ctx.projectRules) lines.push(`- 工作区规范摘要: ${ctx.projectRules}`);
   } else {
     lines.push('- 当前处于通用全局对话（未绑定特定本地项目目录）');

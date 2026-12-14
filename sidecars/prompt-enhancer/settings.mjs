@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -50,6 +50,15 @@ export const STYLE_PRESETS = [
     shortLabel: '鼓励',
     desc: '鼓励式教育风格：充分信任、放手探索，引导从零重新设计与突破习以为常的限制，鼓励自主研究、实验与举一反三，并要求以实测「工程优化报告」交付可验证的惊喜成果。',
     descEn: 'Encouragement-driven: trust the agent, invite from-scratch redesign and bold experiments, let it pick the most valuable direction, and require a measured engineering report as proof.',
+  },
+  {
+    id: 'skeptic',
+    label: '⚔️ 其他 AI 和我说……',
+    labelEn: '⚔️ Another AI told me…',
+    shortLabel: '找茬',
+    shortLabelEn: 'Skeptic',
+    desc: '把别家 AI 结论改写成挑剔的对抗性质询提示词：让下游 AI 逐条找反例、挑漏洞与伪前提，禁止和稀泥',
+    descEn: 'Rewrites another AI\'s claims into a sharp adversarial audit prompt so the target AI hunts counterexamples, logic gaps, and broken premises—no sycophancy.',
   },
 ];
 
@@ -173,11 +182,63 @@ export function maskApiKey(key) {
   return `${s.slice(0, 4)}****${s.slice(-4)}`;
 }
 
+export const VALID_STYLE_IDS = new Set(STYLE_PRESETS.map(s => s.id));
+export const VALID_ENGINE_IDS = new Set(['auto', 'builtin', 'api', 'local']);
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readMtimeMs(filePath) {
+  try { return Number(statSync(filePath)?.mtimeMs) || 0; } catch { return 0; }
+}
+
+/**
+ * Resolve the active plugin data directory for CLI commands.
+ * Matches the live Sidecar's PLUGIN_DATA directory (via live runtime.json PID) instead of reading a stale fallback.
+ */
+export function resolveCliDataDir({ env = process.env, home = homedir(), roots = [] } = {}) {
+  if (env.AGY_PROMPT_ENHANCER_DATA_DIR) return resolve(env.AGY_PROMPT_ENHANCER_DATA_DIR);
+  if (env.PLUGIN_DATA) return resolve(env.PLUGIN_DATA);
+
+  const legacyDir = join(home, '.gemini', 'config', 'plugin-data', 'agy-prompt-enhancer');
+  const candidates = [];
+  const pushDir = d => {
+    const r = d ? resolve(d) : '';
+    if (r && !candidates.includes(r)) candidates.push(r);
+  };
+  for (const root of (Array.isArray(roots) ? roots : [])) {
+    pushDir(join(root, 'plugin_data', 'agy-prompt-enhancer'));
+  }
+  pushDir(legacyDir);
+
+  let bestLive = null;
+  let bestSettings = null;
+  for (const dir of candidates) {
+    const rtPath = join(dir, 'runtime.json');
+    const rt = readJsonSafe(rtPath, null);
+    if (rt && Number.isInteger(rt.port) && rt.port > 0 && isPidAlive(rt.pid)) {
+      const ts = Date.parse(rt.startedAt || '') || readMtimeMs(rtPath);
+      if (!bestLive || ts > bestLive.ts) bestLive = { dir, ts };
+    }
+    const stPath = join(dir, 'settings.json');
+    if (existsSync(stPath)) {
+      const mtime = readMtimeMs(stPath);
+      if (!bestSettings || mtime > bestSettings.mtime) bestSettings = { dir, mtime };
+    }
+  }
+  return bestLive?.dir || bestSettings?.dir || legacyDir;
+}
+
 export function sanitizeSettings(raw = {}) {
   const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
-  const validStyles = new Set(STYLE_PRESETS.map(s => s.id));
-  const validEngines = new Set(['auto', 'builtin', 'api', 'local']);
-  const validProtocols = new Set(['openai', 'gemini']);
   const validLabelModes = new Set(['icon_text', 'icon_only']);
   // Model ids come from the live Antigravity catalogue, so accept any well-formed id
   // instead of pinning a whitelist that goes stale on every release.
@@ -191,11 +252,11 @@ export function sanitizeSettings(raw = {}) {
     includeRecentTurns: Boolean(merged.includeRecentTurns),
     recentFallback: Boolean(merged.recentFallback),
     locale: ['auto', 'zh', 'en'].includes(String(merged.locale)) ? String(merged.locale) : 'auto',
-    style: validStyles.has(merged.style) ? merged.style : 'balanced',
-    engine: validEngines.has(merged.engine) ? merged.engine : 'auto',
+    style: VALID_STYLE_IDS.has(merged.style) ? merged.style : 'balanced',
+    engine: VALID_ENGINE_IDS.has(merged.engine) ? merged.engine : 'auto',
     builtinModel: /^[a-zA-Z0-9._-]+$/.test(rawBuiltinModel) ? rawBuiltinModel : 'flash_lite',
     apiProvider: String(merged.apiProvider || 'deepseek').trim().slice(0, 40),
-    apiProtocol: validProtocols.has(merged.apiProtocol) ? merged.apiProtocol : 'openai',
+    apiProtocol: new Set(['openai', 'gemini']).has(merged.apiProtocol) ? merged.apiProtocol : 'openai',
     apiBaseUrl: String(merged.apiBaseUrl || '').trim().replace(/\/+$/, '').slice(0, 300),
     apiModel: String(merged.apiModel || '').trim().slice(0, 120),
     customRules: String(merged.customRules || '').trim().slice(0, 1200),

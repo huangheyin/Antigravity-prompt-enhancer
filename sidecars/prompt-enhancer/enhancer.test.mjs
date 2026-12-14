@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { pageInstallPromptEnhancerRuntime } from './cdp_injector.mjs';
+import { createComposerOriginResolver, isSameLoopbackOrigin, pageInstallPromptEnhancerRuntime } from './cdp_injector.mjs';
 import {
   collectEnhancementContext,
   extractAssistantTextFromStepPayload,
@@ -27,7 +27,7 @@ import {
   probeExternalApi,
   parseAvailableModels,
 } from './llm_enhancer.mjs';
-import { createSettingsStore, maskApiKey, sanitizeSettings, STYLE_PRESETS } from './settings.mjs';
+import { createSettingsStore, maskApiKey, resolveCliDataDir, sanitizeSettings, STYLE_PRESETS } from './settings.mjs';
 import { createPanelHtml } from './ui_panel.mjs';
 
 function varint(n) {
@@ -179,7 +179,7 @@ test('payload builder embeds draft and context; local template references matche
   assert.match(systemPrompt, /严禁使用.*XML/);
   assert.match(userMessage, /<raw_draft>\n加个重试\n<\/raw_draft>/);
   assert.match(userMessage, /src\/a\.ts/);
-  for (const style of ['balanced', 'structured', 'bugfix', 'concise', 'wishful', 'encourage']) {
+  for (const style of ['balanced', 'structured', 'bugfix', 'concise', 'wishful', 'encourage', 'skeptic']) {
     const out = enhanceViaLocalTemplate({ rawBody: '接口偶发报错', style, ctx });
     assert.match(out, /src\/a\.ts/, style);
 
@@ -843,11 +843,52 @@ test('property: parsePbFields fuzz survival, cleanEnhancedOutput idempotency, an
     }
   }
 
-  // Scene routing for wishful mode
+  // Scene routing for wishful & prose modes
   assert.equal(inferTaskDomain('给设置面板加一个深色模式按钮', 'wishful'), 'ui');
   assert.equal(inferTaskDomain('add dark mode toggle button to settings modal', 'wishful'), 'ui');
   assert.equal(inferTaskDomain('优化全文搜索延迟与内存占用', 'wishful'), 'perf');
   assert.equal(inferTaskDomain('修一下偶发超时报错', 'wishful'), 'bugfix');
+  assert.equal(inferTaskDomain('写一世主角拜入青云宗外门，被长老看出灵根有缺但还是被收下，要有修仙味别太AI', 'balanced'), 'prose');
+  assert.equal(inferTaskDomain('改一下师尊临终托孤那段对白，现在太像两个人在背设定', 'balanced'), 'prose');
+  assert.equal(inferTaskDomain('rewrite the elder dialogue scene so it sounds less like AI exposition', 'balanced'), 'prose');
+  // Mixed project prompts mentioning code primitives must stay in code/general routing
+  assert.equal(inferTaskDomain('给百世轮回的转世事件加个因果权重过滤函数，避免连续触发同类型奇遇', 'balanced'), 'general');
+  assert.equal(inferTaskDomain('修复剧情状态机存档报错', 'balanced'), 'bugfix');
+
+  const proseCtx = {
+    hasWorkspace: true, workspacePath: '/w', workspaceLabel: '修仙百世仙箓', techStack: 'Node.js (ESM)',
+    treeLines: ['lore/', 'src/'], matchedFiles: ['lore/qingyun_sect.md', 'src/components/SettingsPanel.tsx'],
+    gitDirtyFiles: [], projectRules: '', testCommand: 'npm test',
+    fileSymbols: [{ file: 'src/components/SettingsPanel.tsx', symbols: ['SettingsPanel'] }], recentTurns: [],
+  };
+  const prosePayload = buildPromptEnhancerPayload({
+    rawBody: '写一世主角拜入青云宗外门，灵根有缺仍被收下，别太AI',
+    style: 'balanced',
+    ctx: proseCtx,
+  });
+  assert.match(prosePayload.systemPrompt, /识别场景：prose/);
+  assert.match(prosePayload.systemPrompt, /先锁设定边界/);
+  assert.match(prosePayload.systemPrompt, /白描替代心理标签/);
+  assert.match(prosePayload.systemPrompt, /可移植性检验/);
+
+  const proseLocalZh = enhanceViaLocalTemplate({
+    rawBody: '改一下师尊临终托孤那段对白，别太AI',
+    style: 'balanced',
+    ctx: proseCtx,
+  });
+  assert.match(proseLocalZh, /心理标签/);
+  assert.match(proseLocalZh, /不是X而是Y/);
+  assert.match(proseLocalZh, /qingyun_sect\.md/);
+  assert.ok(!/npm test|SettingsPanel\.tsx|异常分支/.test(proseLocalZh), 'prose local template must not inject coding boilerplate or unrelated code files');
+
+  const proseLocalEn = enhanceViaLocalTemplate({
+    rawBody: 'rewrite the master farewell dialogue scene without AI cliches',
+    style: 'concise',
+    ctx: proseCtx,
+  });
+  assert.ok(!/[\u4e00-\u9fa5]/.test(proseLocalEn), 'English prose local output must stay in English');
+  assert.match(proseLocalEn, /qingyun_sect\.md/);
+  assert.match(proseLocalEn, /emotion labels/);
 
   const ws = makeWorkspace();
   try {
@@ -930,4 +971,391 @@ test('property: 64-bit/53-bit varint decoding parity & zero-clone DOM draft dete
     assert.equal(dbg.readEditorText(ib), `lineA_${i}\nlineB_${i}`);
   }
   g.__pePbt3.dispose();
+});
+
+test('createComposerOriginResolver and isSameLoopbackOrigin accept both v2.40+ httpPort and legacy httpsPort', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pe-origin-'));
+  try {
+    mkdirSync(join(root, 'daemon'), { recursive: true });
+    writeFileSync(join(root, 'daemon', 'hub_52316.json'), JSON.stringify({
+      pid: 15608,
+      httpPort: 52316,
+      httpsPort: 52315,
+      lsVersion: '2.40.0',
+      csrfToken: 'tok',
+    }));
+
+    const resolveOrigin = createComposerOriginResolver(
+      [root],
+      { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:52316', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+      async () => ({ ok: true, status: 200 }),
+    );
+    const origins = await resolveOrigin();
+    assert.deepEqual(origins, ['http://127.0.0.1:52316', 'https://127.0.0.1:52315']);
+    assert.equal(isSameLoopbackOrigin('http://127.0.0.1:52316/c/123?project=abc', origins), true);
+    assert.equal(isSameLoopbackOrigin('https://localhost:52315/c/123', origins), true);
+    assert.equal(isSameLoopbackOrigin('http://127.0.0.1:9999/c/123', origins), false);
+    assert.equal(isSameLoopbackOrigin('https://127.0.0.1:52316/c/123', origins), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('multi-repo and subdirectory Git discovery preserves UTF-8 names, renames, numstat, and commits', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const root = mkdtempSync(join(tmpdir(), 'pe-git-'));
+  try {
+    mkdirSync(join(root, 'repoA', 'src'), { recursive: true });
+    mkdirSync(join(root, 'repoB', 'lib'), { recursive: true });
+    writeFileSync(join(root, 'repoA', 'package.json'), '{"name":"repo-a"}');
+    writeFileSync(join(root, 'repoA', 'src', '登录服务.mjs'), 'export const a = 1;\n');
+    writeFileSync(join(root, 'repoA', 'src', 'old.mjs'), 'export const x = 1;\n');
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: join(root, 'repoA') });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '-A'], { cwd: join(root, 'repoA') });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init repoA'], { cwd: join(root, 'repoA') });
+    writeFileSync(join(root, 'repoA', 'src', '登录服务.mjs'), 'export const a = 2;\nexport const b = 3;\n');
+    execFileSync('git', ['mv', 'src/old.mjs', 'src/renamed.mjs'], { cwd: join(root, 'repoA') });
+
+    writeFileSync(join(root, 'repoB', 'package.json'), '{"name":"repo-b"}');
+    writeFileSync(join(root, 'repoB', 'lib', 'srv.mjs'), 'export const p = 1;\n');
+    execFileSync('git', ['init', '-q', '-b', 'dev'], { cwd: join(root, 'repoB') });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '-A'], { cwd: join(root, 'repoB') });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init repoB'], { cwd: join(root, 'repoB') });
+    writeFileSync(join(root, 'repoB', 'lib', 'srv.mjs'), 'export const p = 2;\n');
+
+    const multiCtx = await collectEnhancementContext({
+      rawPrompt: '看看最近修改的登录服务和 srv',
+      explicitWorkspace: root,
+      includeRecentTurns: false,
+      productRoots: [],
+    });
+    assert.ok(multiCtx.gitDirtyFiles.includes('repoA/src/登录服务.mjs'));
+    assert.ok(multiCtx.gitDirtyFiles.includes('repoA/src/renamed.mjs'));
+    assert.ok(multiCtx.gitDirtyFiles.includes('repoB/lib/srv.mjs'));
+    assert.equal(multiCtx.git.repos.length, 2);
+    const block = formatContextBlockForLlm(multiCtx);
+    assert.match(block, /repoA\(main\)/);
+    assert.match(block, /`repoA\/src\/登录服务\.mjs`\[M \+2\/-1\]/);
+    assert.match(block, /init repoA/);
+
+    const subCtx = await collectEnhancementContext({
+      rawPrompt: '检查登录服务',
+      explicitWorkspace: join(root, 'repoA', 'src'),
+      includeRecentTurns: false,
+      productRoots: [],
+    });
+    assert.ok(subCtx.gitDirtyFiles.includes('登录服务.mjs'));
+    assert.ok(subCtx.gitDirtyFiles.includes('renamed.mjs'));
+    assert.equal(subCtx.git.repos[0]?.branch, 'main');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('selection scope instructs payload rewrite without whole-draft framing', () => {
+  const { systemPrompt } = buildPromptEnhancerPayload({
+    rawBody: '把超时的重试改成指数退避',
+    style: 'balanced',
+    ctx: { hasWorkspace: false, recentTurns: [] },
+    scope: 'selection',
+  });
+  assert.match(systemPrompt, /局部选区模式/);
+});
+
+test('skeptic style ("其他 AI 和我说……") enforces adversarial audit and rejects invalid style names', async () => {
+  const { PANEL_EN, PAGE_EN, LOCALES } = await import('./i18n.mjs');
+  const skeptic = STYLE_PRESETS.find(s => s.id === 'skeptic');
+  assert.ok(skeptic, 'skeptic preset must exist');
+  assert.equal(skeptic.label, '⚔️ 其他 AI 和我说……');
+  assert.equal(skeptic.shortLabel, '找茬');
+  assert.equal(sanitizeSettings({ style: 'skeptic' }).style, 'skeptic');
+  assert.equal(sanitizeSettings({ style: 'not_a_real_style' }).style, 'balanced');
+
+  // Verify LOCALES, PANEL_EN, and PAGE_EN are all aligned for skeptic
+  assert.deepEqual(LOCALES, ['auto', 'zh', 'en']);
+  for (const zhKey of [skeptic.label, skeptic.shortLabel, skeptic.desc]) {
+    assert.ok(PANEL_EN[zhKey], `PANEL_EN missing ${zhKey}`);
+    assert.ok(PAGE_EN[zhKey], `PAGE_EN missing ${zhKey}`);
+    assert.equal(PANEL_EN[zhKey], PAGE_EN[zhKey]);
+  }
+
+  const ctx = {
+    hasWorkspace: true, workspacePath: '/w', workspaceLabel: 'w', techStack: 'Node.js',
+    treeLines: ['src/'], matchedFiles: ['src/cache.ts'], gitDirtyFiles: [], projectRules: '', testCommand: 'npm test', recentTurns: [],
+  };
+  const { systemPrompt, userMessage } = buildPromptEnhancerPayload({
+    rawBody: '其他 AI 说用全局 Map 缓存永远不会内存泄漏',
+    style: 'skeptic',
+    ctx,
+  });
+  assert.match(systemPrompt, /绝不代答|绝对禁止由你自己在改写结果里回答/);
+  assert.match(systemPrompt, /发给下游 AI/);
+  assert.match(systemPrompt, /禁止.*和稀泥|严禁.*软化/);
+  assert.match(systemPrompt, /逐条/);
+  assert.match(systemPrompt, /反例|反证/);
+  assert.match(systemPrompt, /验证/);
+  assert.match(userMessage, /改写成发给下游 AI 的对抗性质询提示词/);
+  assert.match(userMessage, /src\/cache\.ts/);
+
+  const zh = enhanceViaLocalTemplate({
+    rawBody: '其他 AI 说把超时改成无限重试最稳',
+    style: 'skeptic',
+    ctx,
+  });
+  assert.match(zh, /请你.*对抗性核查/);
+  assert.match(zh, /> 其他 AI 说把超时改成无限重试最稳/);
+  assert.match(zh, /禁止和稀泥/);
+  assert.match(zh, /逐条/);
+  assert.match(zh, /反例/);
+  assert.match(zh, /验证方式/);
+  assert.match(zh, /src\/cache\.ts/);
+
+  const en = enhanceViaLocalTemplate({
+    rawBody: 'Another AI told me global singletons have zero concurrency hazards',
+    style: 'skeptic',
+    ctx,
+    customRules: 'cite exact file lines',
+  });
+  assert.ok(!/[\u4e00-\u9fa5]/.test(en), 'English skeptic output must stay in English');
+  assert.match(en, /Please audit the following claims/);
+  assert.match(en, /> Another AI told me global singletons have zero concurrency hazards/);
+  assert.match(en, /No Sycophantic Openers/);
+  assert.match(en, /Challenge Premises Point by Point/);
+  assert.match(en, /Verifiable Counterexamples/);
+  assert.match(en, /Prove What Survives/);
+  assert.match(en, /cite exact file lines/);
+
+  const end2end = await enhancePrompt({
+    rawPrompt: '其他 AI 说这里不需要加锁',
+    styleOverride: 'skeptic',
+    settings: sanitizeSettings({ engine: 'local', includeRecentTurns: false }),
+    productRoots: [],
+  });
+  assert.equal(end2end.ok, true);
+  assert.equal(end2end.style, 'skeptic');
+  assert.match(end2end.enhancedPrompt, /请你.*对抗性核查/);
+  assert.match(end2end.enhancedPrompt, /> 其他 AI 说这里不需要加锁/);
+
+  // Negative anti-self-answering assertions: rewritten prompt must NOT directly rebut in first person
+  const selfAnswerRe = /(?:^|\n)\s*(?:我不同意|我认为该说法|这个说法不成立|这段话的漏洞在于|你说得对[，,]?\s*不过)/m;
+  assert.doesNotMatch(zh, selfAnswerRe);
+  assert.doesNotMatch(end2end.enhancedPrompt, selfAnswerRe);
+  assert.doesNotMatch(en, /(?:^|\n)\s*(?:I disagree with|That claim is wrong|You're right,\s*however)/im);
+});
+
+test('enhancePrompt acts as single validation gate, skips proseDirectives for skeptic, and works via mock LLM HTTP', async () => {
+  const { createServer } = await import('node:http');
+  let capturedBody = null;
+  const srv = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      capturedBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: '其他 AI 说我这本修仙小说里直接用全局 Map 缓存角色境界绝对安全。请你作为对抗性审视者逐条核查：\n\n1. 先别用「你说得对，不过……」开场，直接指出这个说法最不成立的前提。\n2. 给出一个具体并发或内存增长反例，并说明对成立部分如何独立验证。',
+          },
+        }],
+      }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+
+  try {
+    // 1. Mock LLM normal path with prose-ish draft + skeptic must NOT inject proseDirectives
+    const okRes = await enhancePrompt({
+      rawPrompt: '其他 AI 说我这本修仙小说里直接用全局 Map 缓存角色境界绝对安全',
+      styleOverride: 'skeptic',
+      settings: sanitizeSettings({
+        engine: 'api',
+        apiProvider: 'custom',
+        apiProtocol: 'openai',
+        apiBaseUrl: `http://127.0.0.1:${port}/v1`,
+        apiModel: 'mock-skeptic',
+        includeRecentTurns: false,
+      }),
+      apiKey: 'sk-mock',
+      productRoots: [],
+    });
+    assert.equal(okRes.ok, true, okRes.error);
+    assert.equal(okRes.style, 'skeptic');
+    assert.equal(okRes.engineUsed, 'api:custom');
+    assert.ok(capturedBody, 'mock LLM should have received request');
+    const sysMsg = capturedBody.messages.find(m => m.role === 'system')?.content || '';
+    const usrMsg = capturedBody.messages.find(m => m.role === 'user')?.content || '';
+    assert.match(sysMsg, /绝不代答/);
+    assert.doesNotMatch(sysMsg, /白描替代心理标签|局势变化 → 抉择与代价/, 'skeptic must skip proseDirectives even on novel-related claims');
+    assert.match(usrMsg, /改写成发给下游 AI 的对抗性质询提示词正文/);
+    assert.doesNotMatch(okRes.enhancedPrompt, /(?:^|\n)\s*(?:我不同意|这个说法不成立|你说得对[，,]?\s*不过)/m);
+
+    // 2. Invalid styleOverride / settings.style / settings.engine rejected directly by enhancePrompt()
+    const badOverride = await enhancePrompt({ rawPrompt: '测试', styleOverride: 'bogus', settings: sanitizeSettings({ engine: 'local' }), productRoots: [] });
+    assert.equal(badOverride.ok, false);
+    assert.equal(badOverride.errorCode, 'INVALID_STYLE');
+
+    const badSettingStyle = await enhancePrompt({ rawPrompt: '测试', settings: { style: 'bogus', engine: 'local' }, productRoots: [] });
+    assert.equal(badSettingStyle.ok, false);
+    assert.equal(badSettingStyle.errorCode, 'INVALID_STYLE');
+
+    const badEngine = await enhancePrompt({ rawPrompt: '测试', settings: { style: 'balanced', engine: 'bogus' }, productRoots: [] });
+    assert.equal(badEngine.ok, false);
+    assert.equal(badEngine.errorCode, 'INVALID_ENGINE');
+
+    // 3. Omitting settings defaults safely without throwing
+    const noSettings = await enhancePrompt({ rawPrompt: '修复超时', settings: undefined, productRoots: [] });
+    assert.equal(noSettings.ok, true);
+    assert.equal(noSettings.style, 'balanced');
+  } finally {
+    srv.closeAllConnections?.();
+    srv.close();
+  }
+});
+
+test('server.mjs and cli.mjs enforce style/engine validation, --key=value args, and live runtime discovery', async () => {
+  const { createServer } = await import('node:http');
+  const { execFile, spawn } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  const root = mkdtempSync(join(tmpdir(), 'agy-pe-e2e-'));
+  const homeDir = join(root, 'home');
+  const legacyDir = join(homeDir, '.gemini', 'config', 'plugin-data', 'agy-prompt-enhancer');
+  const liveRoot = join(homeDir, '.gemini', 'antigravity');
+  const liveDir = join(liveRoot, 'plugin_data', 'agy-prompt-enhancer');
+  const sidecarDir = dirname(fileURLToPath(import.meta.url));
+  mkdirSync(legacyDir, { recursive: true });
+  mkdirSync(liveDir, { recursive: true });
+
+  // Plant a stale dead runtime.json + balanced settings in legacy dir, and live skeptic settings in live PLUGIN_DATA
+  writeFileSync(join(legacyDir, 'runtime.json'), JSON.stringify({ port: 59999, pid: 999999, version: '1.5.0', startedAt: '2026-01-01T00:00:00Z' }));
+  writeFileSync(join(legacyDir, 'settings.json'), JSON.stringify({ style: 'balanced', engine: 'local' }));
+  writeFileSync(join(liveDir, 'settings.json'), JSON.stringify({ style: 'skeptic', engine: 'local', includeRecentTurns: false }));
+
+  // 1. Unit check resolveCliDataDir prefers live PID over dead legacy runtime.json
+  const mockSrv = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      ok: true, version: '1.7.0',
+      injector: { cdpState: 'ok', attachedPages: 1 },
+      settings: { style: 'skeptic', engine: 'local', hasApiKey: false },
+      builtinAvailable: false,
+      stats: { total: 0, success: 0 },
+    }));
+  });
+  await new Promise(r => mockSrv.listen(0, '127.0.0.1', r));
+  const mockPort = mockSrv.address().port;
+  writeFileSync(join(liveDir, 'runtime.json'), JSON.stringify({ port: mockPort, pid: process.pid, version: '1.7.0', startedAt: new Date().toISOString() }));
+
+  try {
+    assert.equal(resolveCliDataDir({ env: {}, home: homeDir, roots: [liveRoot] }), resolve(liveDir));
+
+    // 2. cli.mjs status discovers the live runtime in PLUGIN_DATA (not dead legacy port 59999)
+    const cliEnv = {
+      ...process.env,
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      AGY_PROMPT_ENHANCER_DATA_DIR: '',
+      PLUGIN_DATA: '',
+      ANTIGRAVITY_EXECUTABLE_DATA_DIR: liveRoot,
+    };
+    const { stdout: statusOut } = await execFileAsync(process.execPath, [join(sidecarDir, 'cli.mjs'), 'status'], { env: cliEnv, encoding: 'utf8' });
+    const statusJson = JSON.parse(statusOut);
+    assert.equal(statusJson.style, 'skeptic');
+    assert.equal(statusJson.engine, 'local');
+
+    // 3. cli.mjs --style=skeptic & --engine=local (= syntax) works end-to-end
+    const { stdout: eqOut } = await execFileAsync(process.execPath, [
+      join(sidecarDir, 'cli.mjs'), 'enhance',
+      `--workspace=${sidecarDir}`,
+      '--style=skeptic',
+      '--engine=local',
+      '--prompt=其他 AI 说不需要校验参数',
+      '--json',
+    ], { env: cliEnv, encoding: 'utf8' });
+    const eqJson = JSON.parse(eqOut);
+    assert.equal(eqJson.ok, true);
+    assert.equal(eqJson.style, 'skeptic');
+    assert.match(eqJson.enhancedPrompt, /请你.*对抗性核查/);
+
+    // 4. cli.mjs rejects --style bogus and --engine bogus with non-zero exit code
+    for (const badArgs of [
+      ['enhance', '--style', 'bogus', '--engine', 'local', '--prompt', '测试', '--json'],
+      ['enhance', '--style=balanced', '--engine=bogus', '--prompt=测试', '--json'],
+    ]) {
+      let failed = false;
+      try {
+        await execFileAsync(process.execPath, [join(sidecarDir, 'cli.mjs'), ...badArgs], { env: cliEnv, encoding: 'utf8' });
+      } catch (err) {
+        failed = true;
+        assert.notEqual(err.code, 0);
+        const parsed = JSON.parse(String(err.stdout || '{}'));
+        assert.equal(parsed.ok, false);
+        assert.ok(parsed.errorCode === 'INVALID_STYLE' || parsed.errorCode === 'INVALID_ENGINE');
+      }
+      assert.equal(failed, true, `cli.mjs must reject ${badArgs.join(' ')}`);
+    }
+
+    // 5. Real server.mjs HTTP process rejects style='bogus' and accepts style='skeptic'
+    const probeSrv = createServer();
+    await new Promise(r => probeSrv.listen(0, '127.0.0.1', r));
+    const httpPort = probeSrv.address().port;
+    await new Promise(r => probeSrv.close(r));
+
+    const child = spawn(process.execPath, [join(sidecarDir, 'server.mjs')], {
+      env: {
+        ...cliEnv,
+        PLUGIN_DATA: liveDir,
+        ANTIGRAVITY_SIDECAR_WEB_PORT: String(httpPort),
+        APPDATA: join(root, 'empty_appdata'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    try {
+      let ready = false;
+      for (let i = 0; i < 40 && !ready; i++) {
+        await new Promise(r => setTimeout(r, 100));
+        try {
+          const r = await fetch(`http://127.0.0.1:${httpPort}/api/health`);
+          if (r.ok) ready = true;
+        } catch {}
+      }
+      assert.equal(ready, true, 'server.mjs should boot on ephemeral port');
+
+      const badHttp = await (await fetch(`http://127.0.0.1:${httpPort}/api/enhance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: '测试', style: 'bogus' }),
+      })).json();
+      assert.equal(badHttp.ok, false);
+      assert.equal(badHttp.errorCode, 'INVALID_STYLE');
+
+      const okHttp = await (await fetch(`http://127.0.0.1:${httpPort}/api/enhance`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: '其他 AI 说 HTTP 入口不会漏校验', style: 'skeptic' }),
+      })).json();
+      assert.equal(okHttp.ok, true);
+      assert.equal(okHttp.style, 'skeptic');
+      assert.match(okHttp.enhancedPrompt, /请你.*对抗性核查/);
+    } finally {
+      child.kill();
+      await new Promise(r => child.once('close', r));
+    }
+  } finally {
+    mockSrv.closeAllConnections?.();
+    mockSrv.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('inferTaskDomain avoids prose false positives on technical terms and preserves prose routing for fiction', () => {
+  assert.notEqual(inferTaskDomain('加个 webhook'), 'prose');
+  assert.notEqual(inferTaskDomain('查看 history 记录'), 'prose');
+  assert.notEqual(inferTaskDomain('优化登录页面的提示文案和角色权限'), 'prose');
+  assert.notEqual(inferTaskDomain('整理 auth hook'), 'prose');
+  assert.equal(inferTaskDomain('给修仙小说写一段金丹宗门对白去AI味'), 'prose');
+  assert.equal(inferTaskDomain('Write a character dialogue scene for a fantasy novel'), 'prose');
 });

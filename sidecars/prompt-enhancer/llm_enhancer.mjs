@@ -1,4 +1,5 @@
 import { errorText } from './i18n.mjs';
+import { VALID_ENGINE_IDS, VALID_STYLE_IDS } from './settings.mjs';
 import {
   collectEnhancementContext,
   extractLatestAssistantReply,
@@ -47,6 +48,13 @@ const STYLE_INSTRUCTIONS = {
     '- **放手去试、自己定方向**：鼓励主动翻源码、做小实验对比，从一个发现延伸到更高维的可能性；',
     '- **用实测「工程优化报告」交卷**：要求最终以真实改前/改后对比指标证明价值（只选与本任务真正相关的数据，如延迟、内存、行数、Token、成功率，不要硬凑 5 项无关表格），附上发现的架构缺陷、提出的新方案与通过的测试（确保兼容既有 API 与单测）；收尾用一句自然、有画面感的期待激发继续深挖，同样别背固定句式。',
   ].join('\n'),
+
+  skeptic: [
+    '风格定位【把草稿改写成发给下游 AI 的挑剔质询提示词（「其他 AI 和我说……」）】——用户将在发送后让下游 AI 来对抗审视，你现在的唯一职责是“帮用户把问题问得更犀利、更有逻辑”：',
+    '- **最高禁令（绝不代答、绝不提前反驳）**：绝对禁止由你自己在改写结果里回答、反驳或点评草稿内容！不要输出“我不认同这段话”“这个方案有三个漏洞：1…2…”等结论——那样等于替下游 AI 把活干了；',
+    '- **保留原说法 + 升级成挑剔专家式的发问与审查指令**：完整保留用户转述的其他 AI 说法/待审主张作为被质询对象，然后以用户向**下游 AI** 发问的口吻（“请你作为对抗性审视者，不要顺着我说，逐条核查上面这段话……”），结合当前工作区真实文件/符号，把隐含风险、可疑前提和关键验证点拆成逻辑严密、一针见血的质询问题；',
+    '- **给下游 AI 加上硬性反和稀泥约束**：在发给下游 AI 的提示词正文里明确要求它：① 严禁“你说得对，不过……”“整体思路不错，但……”等软化开场；② 逐条表明哪里不同意以及原因，指出逻辑漏洞与不成立的前提；③ 给出可验证的反例、源码对照或替代解释；④ 对站得住的部分也必须说明独立验证方式。',
+  ].join('\n'),
 };
 
 function splitLeadingSlashCommand(rawPrompt) {
@@ -76,24 +84,48 @@ export function cleanEnhancedOutput(rawText, preservedPrefix = '') {
   return text;
 }
 
-export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', customRules = '', ctx, attachments = [] }) {
+export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', customRules = '', ctx, attachments = [], scope = 'draft' }) {
   const styleGuide = STYLE_INSTRUCTIONS[style] || STYLE_INSTRUCTIONS.balanced;
   const contextBlock = formatContextBlockForLlm(ctx);
   const attachmentList = (Array.isArray(attachments) ? attachments : []).filter(Boolean).slice(0, 10);
   const domain = inferTaskDomain(rawBody, style);
+  const isSelection = scope === 'selection';
+  const isProse = domain === 'prose' && style !== 'skeptic';
+
+  const roleLines = isProse
+    ? [
+        '你是一名兼具文学编辑敏锐度与工程化约束意识的提示词增强器（Prompt Enhancer）。',
+        '你的任务是结合【当前工作区真实上下文】，把用户关于小说、剧情、人设、对白或设定文案的【原始草稿】，原地改写为可直接执行的创作/改稿指令——把“写好点/有修仙味/去AI味”拆成可检查的动作、节奏与设定锁，而不是堆砌空洞文学形容词。',
+      ]
+    : [
+        '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer）。',
+        '你的任务不是按表单扩写八股文，而是结合【当前工作区真实上下文】，把用户输入的【原始草稿】原地改写成一句句读起来像“聪明且靠谱的资深研发当面沟通需求”的灵动指令，供下游 Coding Agent 直接执行。',
+      ];
+
+  const proseDirectives = isProse
+    ? [
+        '',
+        '### 创作/叙事任务专用约束（Protect List + 动作化去 AI 腔）：',
+        '- **先锁设定边界**：死守草稿中的人名、境界/功法/因果设定、时间线与视点，不擅自加新设定或替作者拍板后续走向；工作区设定/剧情文件仅作依据引用。',
+        '- **白描替代心理标签**：禁用「心中一凛/感到……/意识到」等旁白代打心理，改用动作、停顿、视线、呼吸与器物细节；对白带各自立场与信息差，不互相科普背景。',
+        '- **场景闭环与去套路钩子**：按「局势变化 → 抉择与代价 → 余波」落笔，爽点或转折必须带出可感代价；禁用「他不知道的是」「真正的危机才刚刚开始」等空泛悬念收尾。',
+        '- **不硬套代码验收**：除非草稿明确涉及代码/脚本/配置结构，否则不要编造“单元测试全绿/异常处理”。',
+      ]
+    : [];
 
   const systemPrompt = [
-    '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer）。',
-    '你的任务不是按表单扩写八股文，而是结合【当前工作区真实上下文】，把用户输入的【原始草稿】原地改写成一句句读起来像“聪明且靠谱的资深研发当面沟通需求”的灵动指令，供下游 Coding Agent 直接执行。',
+    ...roleLines,
     '',
     '### 核心原则（必须遵守）：',
-    '1. **只输出改写后的最终指令正文**：绝不回答问题本身、不写大段代码、不加“好的，以下是…”等解释，也不要整段用 ``` 包裹。',
-    '2. **忠于原意、严禁臆造**：保留用户的原始意图、文件名、函数名、报错、`@引用` 与参数；只引用上下文中真实存在的路径，用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，绝不编造不存在的文件或库。',
+    '1. **只输出改写后的最终指令正文**：绝不回答问题本身、不写大段代码或成段小说正文、不加“好的，以下是…”等解释，也不要整段用 ``` 包裹。',
+    '2. **忠于原意、严禁臆造**：保留用户的原始意图、文件名、函数名、报错、专有名词、`@引用` 与参数；只引用上下文中真实存在的路径，用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，绝不编造不存在的文件、设定或库。',
     '3. **有机融入上下文，禁止清单式八股**：只挑与这次任务真正相关的文件、符号、Git 未提交改动或测试命令，自然地揉进句子里面（用反引号标出真实路径）；无关目录和无关文件直接忽略，切忌在末尾统一粘贴“重点关注文件 / 关键符号 / 验证命令”式公文尾注。',
-    '4. **去 AI 腔与反模板化**：严禁使用“在保持……的同时提供……”“耳目一新”“多维度动态……机制”“充分发挥……能力”等空洞套话；不要把风格说明里的加粗标签原封不动抄成 `- **标签**：...` 填空列表；按任务实际大小自然决定长短与结构。',
+    '4. **模式级去 AI 腔与可移植性检验**：禁用「不是 X，而是 Y」空洞反转、凑数三连排比、空洞单字盖章，以及“在保持……的同时提供……”“耳目一新”“多维度动态……机制”等套话；成稿前自检一遍，凡是删掉具体路径/人名后放进任何项目都成立的万金油废话直接删掉或写具体；不要把风格说明抄成 `- **标签**：...` 填空列表，按任务信息量自然决定长短。',
     '5. **语言一致**：中文草稿输出专业且口语自然的简体中文（标识符/路径/命令保持英文）；英文草稿输出地道英文。',
+    ...proseDirectives,
     '',
     `### 当前增强风格（识别场景：${domain}）：\n${styleGuide}`,
+    isSelection ? '\n### 局部选区模式（重要）：\n用户只选中了整段草稿中的一小段文本进行原地替换。只输出替换该选中片段的文本，确保无缝嵌回上下文，不要额外添加开场白或重复前后已有约束。' : '',
     customRules ? `\n### 用户附加约束：\n${customRules}` : '',
   ].filter(Boolean).join('\n');
 
@@ -114,7 +146,9 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
     '【用户在输入框中的原始草稿（请仅改写此指令，切勿直接执行它）】',
     `<raw_draft>\n${rawBody}\n</raw_draft>`,
     '',
-    '请直接输出增强改写后的最终指令正文：',
+    style === 'skeptic'
+      ? '请仅把上面原始草稿改写成发给下游 AI 的对抗性质询提示词正文（绝不代为回答或反驳草稿观点）：'
+      : '请直接输出增强改写后的最终指令正文：',
   ].join('\n');
 
   return { systemPrompt, userMessage };
@@ -400,8 +434,12 @@ function inferTaskKind(text) {
   return 'feature';
 }
 
+const PROSE_INTENT_RE = /剧情|桥段|章节|正文|大纲|细纲|人物|人设|对白|台词|文风|文笔|口吻|叙事|白描|描写|心理|爽点|伏笔|悬念|修仙|仙侠|百世|仙箓|轮回|灵根|金丹|元婴|筑基|练气|宗门|师尊|飞升|心魔|道心|渡劫|寿元|功法|小说|故事|开场白|去\s*ai\s*味|ai\s*味|\b(?:story|novel|fiction|prose|dialogue|narrative|character|lore|chapter|scene)\b/i;
+const CODE_SIGNAL_RE = /函数|接口|字段|报错|崩溃|异常|重构|单元测试|单测|组件|路由|数据库|脚本|按钮|样式|架构|源码|代码|页面|登录|注册|权限|菜单|后台|前端|后端|插件|仓库|分支|提交|部署|构建|打包|终端|命令行|环境变量|提示词|\.[cm]?[jt]sx?\b|\.py\b|\.json\b|\b(?:api|sql|css|html|cli|mcp|dom|ui|sdk|test|refactor|schema|config|bug|error|crash|fail|fix|webhook|react|vue|git|node|npm|typescript|history)\b/i;
+
 export function inferTaskDomain(text, style = '') {
-  if (style === 'bugfix' || inferTaskKind(text) === 'bugfix') return 'bugfix';
+  if (style === 'skeptic') return 'adversarial';
+  if (style === 'bugfix') return 'bugfix';
   if (/界面|样式|按钮|弹窗|浮窗|侧边栏|面板|布局|主题|颜色|图标|输入框|对话框|ui|css|dom|modal|button|panel|sidebar|layout|theme|toggle|dark\s*mode/i.test(text)
     && !/快\s*100|100x|内存|吞吐|延迟|算法|搜索|扫描|解析|memory|latency|throughput|algorithm|search|index|parser|scanner/i.test(text)) {
     return 'ui';
@@ -409,6 +447,10 @@ export function inferTaskDomain(text, style = '') {
   if (/性能|提速|快\s*\d+|10x|100x|内存|吞吐|延迟|搜索|扫描|解析|并发|缓存|索引|数据库|算法|fast|speed|memory|latency|throughput|search|scan|parse|cache|index|algorithm/i.test(text)) {
     return 'perf';
   }
+  if (PROSE_INTENT_RE.test(text) && !CODE_SIGNAL_RE.test(text)) {
+    return 'prose';
+  }
+  if (inferTaskKind(text) === 'bugfix') return 'bugfix';
   return inferTaskKind(text) === 'research' ? 'research' : 'general';
 }
 
@@ -498,6 +540,11 @@ const WISHFUL_LEVERS = {
       '- **Turn Every Bug Into a Property Test**: Lock down state transitions, keyboard/pointer edge cases, and DOM invariants with property-based checks rather than brittle single snapshots.',
       '- **Implicit Invariants (Prove or Counterexample)**: Audit async race conditions, stale closures, theme/focus states, and cleanup lifecycles—prove they hold or expose a counterexample and eliminate it.',
     ],
+    prose: [
+      '- **Cut Half the Exposition, Keep All Lore**: Strip narrator summaries, emotion labels, and filler adjectives while keeping every character beat, lore rule, and timeline fact intact.',
+      '- **Kill AI Shells**: Ban "not X, but Y" contrasts, rule-of-three padding, and hollow cliffhangers ("little did he know"); show tension through action, pauses, and dialogue subtext.',
+      '- **Irreducible Stakes**: Every scene turn must cost someone something or shift leverage—no unearned power-ups or exposition-dump conversations.',
+    ],
     default: [
       '- **10x–100x Speed & ≥1/3 Lower Footprint**: Attack algorithmic complexity, data structures, hot loops, I/O, and allocations directly; benchmark before and after to verify the order-of-magnitude delta.',
       '- **Delete Half the Bloat, Break Nothing**: Ruthlessly strip redundant abstractions, duplicate helpers, and dead code while keeping every public API, data contract, and observable behavior 100% intact.',
@@ -517,6 +564,11 @@ const WISHFUL_LEVERS = {
       '- **删掉一半冗余代码，什么都别弄坏**：无情精简交互链路中的重复状态、冗余样式与过渡胶水（目标大幅砍掉多余复杂度），同时保证所有界面表现、交互快捷键与现有测试 100% 等价。',
       '- **把边界缺陷转成属性测试**：用覆盖状态迁移、快速连点/并发异步、空输入与主题切换的属性测试锁死交互逻辑，不满足于单次手工点验。',
       '- **找出所有隐式不变量（证明或找出反例）**：重点排查异步竞态、DOM 卸载清理、焦点/选区与并发状态同步假设，证明其恒成立或构造反例直接根除。',
+    ],
+    prose: [
+      '- **砍半水词与旁白解释，设定零走样**：无情删掉「心中一凛/感到悲凉/意识到」等心理标签与脱离视角的空洞形容，只用动作、停顿、神态与器物细节立住画面，同时死守原有人名、境界与因果设定。',
+      '- **清零 AI 句法壳**：禁用「不是 X，而是 Y」对照、凑数三连排比，以及「他不知道的是」「真正的危机才刚刚开始」等机械悬念收尾。',
+      '- **每场冲突必见代价**：按「局势变化 → 抉择与代价 → 余波」推进，对白只服务各自位阶与算计，不允许人物互相科普世界观。',
     ],
     default: [
       '- **让它快 100 倍 / 内存降 ≥1/3**：直接从算法复杂度、数据结构、热路径、I/O 与内存分配入手做数量级重构，先测基线再以改造前后实测数据验证收益。',
@@ -569,6 +621,12 @@ function synthesizeEncourageQuestions(sig, domain) {
         'Could a different data layout or single-pass algorithm make the whole bottleneck disappear cleanly?',
       ];
     }
+    if (domain === 'prose') {
+      return [
+        `If we cut every narrator explanation from this scene around ${target}, could one concrete action and half an unsaid line carry the tension on their own?`,
+        'Who pays a real cost here—if nobody loses leverage or changes stance, where can the conflict bite harder?',
+      ];
+    }
     if (sig.isRedesign) {
       return [
         `If we threw out the fixed schema/templates in ${target} and rebuilt from scratch, how would the system adapt organically to intent?`,
@@ -592,6 +650,12 @@ function synthesizeEncourageQuestions(sig, domain) {
       '有没有可能换一种数据组织方式或单遍扫描策略，让原本的瓶颈整段消失？',
     ];
   }
+  if (domain === 'prose') {
+    return [
+      `如果把这段围绕 ${target} 的旁白心理总结全删掉，单靠人物一个细小动作和半句留白，能不能把压迫感立住？`,
+      '这场交锋里谁真正付出了代价——如果两边都没损伤或动摇，矛盾是不是还能再拧紧一扣？',
+    ];
+  }
   if (sig.isRedesign) {
     return [
       `如果把 ${target} 里写死的条条框框推翻重写，你觉得怎样组织才能真正做到既严谨又有灵气？`,
@@ -607,19 +671,35 @@ function synthesizeEncourageQuestions(sig, domain) {
 export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRules = '', ctx }) {
   const kind = style === 'bugfix' ? 'bugfix' : inferTaskKind(rawBody);
   const domain = inferTaskDomain(rawBody, style);
-  const sig = extractPromptSignals(rawBody, ctx);
+  const isProse = domain === 'prose' && style !== 'skeptic';
+  const proseCtx = isProse && ctx
+    ? {
+        ...ctx,
+        matchedFiles: (ctx.matchedFiles || []).filter(f => /\.(md|txt|json|yaml|yml|toml)$/i.test(f) || rawBody.toLowerCase().includes(f.toLowerCase())),
+        gitDirtyFiles: (ctx.gitDirtyFiles || []).filter(f => /\.(md|txt|json|yaml|yml|toml)$/i.test(f)),
+        fileSymbols: [],
+        testCommand: '',
+      }
+    : ctx;
+  const sig = extractPromptSignals(rawBody, proseCtx);
   const en = sig.en;
   const lang = en ? 'en' : 'zh';
   const cleanGoal = sig.cleanGoal;
-  const wsZh = sig.hasWs ? `\`${sig.wsLabel}\`${sig.techStack ? `（${sig.techStack}）` : ''}` : '';
-  const wsEn = sig.hasWs ? ` in \`${sig.wsLabel}\`${sig.techStack ? ` (${sig.techStack})` : ''}` : '';
+  const wsZh = sig.hasWs ? `\`${sig.wsLabel}\`${!isProse && sig.techStack ? `（${sig.techStack}）` : ''}` : '';
+  const wsEn = sig.hasWs ? ` in \`${sig.wsLabel}\`${!isProse && sig.techStack ? ` (${sig.techStack})` : ''}` : '';
   const anchor = weaveFileAnchor(sig);
   const inlineNotes = weaveInlineContextNote(sig);
   const verifyZh = sig.testCmd ? `改完跑一遍 \`${sig.testCmd}\` 确认现有测试全部通过` : '改完跑通现有校验并确认无回归';
   const verifyEn = sig.testCmd ? `Run \`${sig.testCmd}\` after changes to confirm everything stays green` : 'Verify existing checks stay green after changes';
-  const metaLines = formatScopedMeta(ctx, en);
+  const metaLines = formatScopedMeta(proseCtx, en);
 
   if (style === 'concise') {
+    if (isProse) {
+      const ref = anchor ? (en ? ` (ref ${anchor})` : `（参考设定 ${anchor}）`) : '';
+      return en
+        ? `Draft "${cleanGoal}"${ref}: lock existing names, lore, and POV; use action and sensory detail instead of emotion labels; keep dialogue subtext-driven; cut "not X, but Y" contrasts and hollow endings.${customRules ? ` ${customRules}` : ''}`
+        : `按「${cleanGoal}」${ref}成稿：锁死现有人设与设定不脑补；用动作感官替代心理标签，对白带立场不科普，禁用「不是X而是Y」与空洞悬念收尾。${customRules || ''}`;
+    }
     const scope = anchor ? (en ? ` around ${anchor}` : `，直接从 ${anchor} 入手`) : wsEn ? `${wsEn}` : '';
     const note = inlineNotes[0] ? (en ? ` (${inlineNotes[0]})` : `（${inlineNotes[0]}）`) : '';
     return (en ? [
@@ -686,6 +766,64 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
     ].join('\n');
   }
 
+  if (style === 'skeptic') {
+    const scopeHint = anchor
+      ? (en ? ` (cross-check against ${anchor})` : `（对照 ${anchor} 真实实现核查）`)
+      : (wsZh ? (en ? ` (in \`${sig.wsLabel}\`)` : `（结合 ${wsZh} 实际情况）`) : '');
+    const relNote = inlineNotes.length ? (en ? ` (also check ${inlineNotes.join('; ')})` : `（并${inlineNotes.join('、')}）`) : '';
+    const extra = customRules ? [en ? `5. **Additional Constraints**: ${customRules}` : `5. **附加约束**：${customRules}`] : [];
+    const quotedDraft = String(rawBody || '').trim().split(/\r?\n/).map(l => `> ${l}`).join('\n');
+    if (en) {
+      return [
+        `Please audit the following claims from another AI adversarially${scopeHint}—do NOT agree by default or soften your critique; challenge every point rigorously:`,
+        '',
+        quotedDraft,
+        '',
+        '1. **No Sycophantic Openers**: Do NOT start with "You\'re right, however..." or "That\'s a solid point, but..."—lead directly with the weakest assumption or your sharpest disagreement.',
+        `2. **Challenge Premises Point by Point**: State explicitly where you disagree and why; expose logic gaps, unstated premises that fail${relNote}, and missing edge cases.`,
+        `3. **Provide Verifiable Counterexamples & Alternatives**: Back every objection with a concrete counterexample, codebase fact, or reproducible check${sig.testCmd ? ` (e.g. \`${sig.testCmd}\`)` : ''}, and propose a sounder alternative.`,
+        '4. **Prove What Survives**: For any part that actually holds up, explain how to verify it independently instead of rubber-stamping it.',
+        ...extra,
+      ].join('\n');
+    }
+    return [
+      `请你站在挑剔的红队审视者立场，对抗性核查下面这段转述自其他 AI 的说法${scopeHint}——不要顺着我的复述往下捧，请逐条拆解并正面回应：`,
+      '',
+      quotedDraft,
+      '',
+      '1. **直接切入分歧（禁止和稀泥）**：严禁使用「你说得对，不过……」「整体思路不错，但……」等软化开场，第一句直接指出最不成立的前提或你最不同意的核心结论。',
+      `2. **逐条质疑并拆穿逻辑漏洞**：明确说出你不同意哪几条以及原因，重点揪出偷换概念、因果跳跃以及在当前实现${relNote}下并不成立的隐含假设。`,
+      `3. **给出可验证反例与替代解释**：每项反驳都请给出可复现的反例输入、具体源码依据或可执行校验（${verifyZh}），并给出更站得住脚的替代方案。`,
+      '4. **站得住的部分也要说明验证方式**：对于经核查确实成立的局部结论，也请写清如何独立复现或验证其成立，不要凭直觉背书。',
+      ...extra,
+    ].join('\n');
+  }
+
+  if (isProse && style === 'structured') {
+    const lines = [
+      en ? '### Narrative Goal & Lore Lock' : '### 任务目标与设定锁',
+      rawBody,
+      '',
+      ...(ctx?.hasWorkspace || metaLines.length
+        ? [en ? '### Lore & Context References' : '### 关联设定定位', ...metaLines, '']
+        : []),
+      en ? '### Craft & Anti-Slop Constraints' : '### 叙事与去 AI 味硬约束',
+      ...(en
+        ? [
+            '1. Lock existing names, realm/karma rules, timeline, and POV without inventing unauthorized plot twists.',
+            '2. Replace emotion labels with observable action, pauses, and sensory detail; keep dialogue subtext-driven.',
+            '3. Follow setup -> choice/cost -> aftermath, and eliminate "not X, but Y" contrasts or hollow cliffhangers.',
+          ]
+        : [
+            '1. 死守草稿与设定中的人名、境界/因果规则、时间线与视点，不擅自加设新规或替作者定后续走向；',
+            '2. 用动作、停顿、神态与器物细节替代心理标签，对话服务立场与信息差，不互相科普背景；',
+            '3. 按「局势变化 → 抉择与代价 → 余波」推进，清零「不是X而是Y」对照、三连凑数与空泛悬念收尾。',
+          ]),
+    ];
+    if (customRules) lines.push(en ? `4. Extra constraints: ${customRules}` : `4. 附加约束：${customRules}`);
+    return lines.join('\n');
+  }
+
   if (style === 'bugfix' || style === 'structured' || kind === 'bugfix') {
     const modeKey = (style === 'bugfix' || (style !== 'structured' && kind === 'bugfix')) ? 'bugfix' : 'structured';
     const tpl = STRUCTURED_SECTIONS[lang][modeKey];
@@ -702,6 +840,17 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
     lines.push(tpl.req, ...tpl.items);
     if (customRules) lines.push(en ? `4. Extra constraints: ${customRules}` : `4. 附加约束：${customRules}`);
     return lines.join('\n');
+  }
+
+  if (isProse) {
+    if (en) {
+      const ref = anchor ? ` (grounded in ${anchor})` : '';
+      const extra = customRules ? ` Also respect: ${customRules}.` : '';
+      return `Write/revise around "${cleanGoal}"${ref}, locking existing character names, lore rules, timeline, and POV without inventing new twists. Replace emotion labels with observable action, pauses, and sensory detail; keep dialogue grounded in status and subtext rather than exposition; follow setup -> choice/cost -> aftermath, and strip "not X, but Y" contrasts or hollow cliffhangers.${extra}`;
+    }
+    const ref = anchor ? `（参考设定 ${anchor}）` : wsZh ? `（基于 ${wsZh} 既有设定）` : '';
+    const extraLine = customRules ? `\n另需遵守：${customRules}` : '';
+    return `围绕「${cleanGoal}」${ref}成稿，死守草稿既有人名、境界/因果设定与视角不走样。\n用动作、停顿、神态与器物感官细节替代「心中一凛/感到」等心理标签；对白贴合各自修为位阶与算计，不互相科普背景；按「局势变化 → 抉择与代价 → 余波」落笔，清零「不是X而是Y」对照与空泛悬念收尾。${extraLine}`;
   }
 
   // Organic conversational default ('balanced') — weave files, symbols & checks directly into natural sentences
@@ -741,8 +890,9 @@ export async function enhancePrompt({
   projectId = '',
   explicitWorkspace = '',
   styleOverride = '',
+  scope = 'draft',
   allowRecentFallback,
-  settings,
+  settings = {},
   apiKey = '',
   signal,
   productRoots = getProductRoots(),
@@ -751,23 +901,52 @@ export async function enhancePrompt({
   const cleanRaw = String(rawPrompt || '').trim();
   if (!cleanRaw) return { ok: false, error: errorText('EMPTY_DRAFT', {}, 'zh'), errorCode: 'EMPTY_DRAFT' };
 
+  const cfg = settings && typeof settings === 'object' ? settings : {};
+  const cleanOverride = String(styleOverride ?? '').trim();
+  if (cleanOverride && !VALID_STYLE_IDS.has(cleanOverride)) {
+    return {
+      ok: false,
+      error: errorText('INVALID_STYLE', { style: cleanOverride }, 'zh'),
+      errorCode: 'INVALID_STYLE',
+      errorParams: { style: cleanOverride },
+    };
+  }
+  const rawSettingStyle = cfg.style == null ? '' : String(cfg.style).trim();
+  if (rawSettingStyle && !VALID_STYLE_IDS.has(rawSettingStyle)) {
+    return {
+      ok: false,
+      error: errorText('INVALID_STYLE', { style: rawSettingStyle }, 'zh'),
+      errorCode: 'INVALID_STYLE',
+      errorParams: { style: rawSettingStyle },
+    };
+  }
+  const rawEngine = cfg.engine == null ? '' : String(cfg.engine).trim();
+  if (rawEngine && !VALID_ENGINE_IDS.has(rawEngine)) {
+    return {
+      ok: false,
+      error: errorText('INVALID_ENGINE', { engine: rawEngine }, 'zh'),
+      errorCode: 'INVALID_ENGINE',
+      errorParams: { engine: rawEngine },
+    };
+  }
+
   const { prefix, body } = splitLeadingSlashCommand(cleanRaw);
-  const effectiveStyle = styleOverride || settings.style || 'balanced';
+  const effectiveStyle = cleanOverride || rawSettingStyle || 'balanced';
   const apiTemp = effectiveStyle === 'encourage' ? 0.6 : effectiveStyle === 'wishful' ? 0.55 : 0.3;
 
   const ctx = await collectEnhancementContext({
     rawPrompt: body, convId, workspaceHint, projectId, explicitWorkspace,
-    includeWorkspaceContext: settings.includeWorkspaceContext !== false,
-    includeRecentTurns: settings.includeRecentTurns !== false,
-    allowRecentFallback: allowRecentFallback === undefined ? settings.recentFallback === true : Boolean(allowRecentFallback),
+    includeWorkspaceContext: cfg.includeWorkspaceContext !== false,
+    includeRecentTurns: cfg.includeRecentTurns !== false,
+    allowRecentFallback: allowRecentFallback === undefined ? cfg.recentFallback === true : Boolean(allowRecentFallback),
     productRoots,
   });
 
   const { systemPrompt, userMessage } = buildPromptEnhancerPayload({
-    rawBody: body, style: effectiveStyle, customRules: settings.customRules || '', ctx, attachments,
+    rawBody: body, style: effectiveStyle, customRules: cfg.customRules || '', ctx, attachments, scope,
   });
 
-  const timeoutMs = Math.max(6000, Math.min(60_000, (Number(settings.timeoutSec) || 25) * 1000));
+  const timeoutMs = Math.max(6000, Math.min(60_000, (Number(cfg.timeoutSec) || 25) * 1000));
   const timeoutCtrl = new AbortController();
   const timer = setTimeout(() => timeoutCtrl.abort(apiError('ENHANCE_TIMEOUT')), timeoutMs);
   const onParentAbort = () => timeoutCtrl.abort(apiError('ENHANCE_CANCELED'));
@@ -779,25 +958,25 @@ export async function enhancePrompt({
   let fallbackCode = '';
 
   try {
-    const mode = settings.engine || 'auto';
-    const canUseExternal = Boolean(settings.apiBaseUrl && settings.apiModel && (apiKey || settings.apiProvider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(settings.apiBaseUrl)));
+    const mode = rawEngine || 'auto';
+    const canUseExternal = Boolean(cfg.apiBaseUrl && cfg.apiModel && (apiKey || cfg.apiProvider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(cfg.apiBaseUrl)));
     const canUseBuiltin = Boolean(process.env.ANTIGRAVITY_LS_ADDRESS && process.env.ANTIGRAVITY_CSRF_TOKEN);
 
     if (mode === 'local') {
-      enhancedRaw = enhanceViaLocalTemplate({ rawBody: body, style: effectiveStyle, customRules: settings.customRules, ctx });
+      enhancedRaw = enhanceViaLocalTemplate({ rawBody: body, style: effectiveStyle, customRules: cfg.customRules, ctx });
       engineUsed = 'local';
     } else if (mode === 'api') {
-      enhancedRaw = await enhanceViaExternalApi({ systemPrompt, userMessage, settings, apiKey, temperature: apiTemp, signal: timeoutCtrl.signal });
-      engineUsed = `api:${settings.apiProvider || 'custom'}`;
+      enhancedRaw = await enhanceViaExternalApi({ systemPrompt, userMessage, settings: cfg, apiKey, temperature: apiTemp, signal: timeoutCtrl.signal });
+      engineUsed = `api:${cfg.apiProvider || 'custom'}`;
     } else if (mode === 'builtin') {
-      enhancedRaw = await enhanceViaAntigravityBuiltin({ systemPrompt, userMessage, builtinModel: settings.builtinModel || 'flash_lite', timeoutMs, signal: timeoutCtrl.signal, productRoots });
-      engineUsed = `builtin:${settings.builtinModel || 'flash_lite'}`;
+      enhancedRaw = await enhanceViaAntigravityBuiltin({ systemPrompt, userMessage, builtinModel: cfg.builtinModel || 'flash_lite', timeoutMs, signal: timeoutCtrl.signal, productRoots });
+      engineUsed = `builtin:${cfg.builtinModel || 'flash_lite'}`;
     } else {
       const errors = [];
       if (canUseExternal) {
         try {
-          enhancedRaw = await enhanceViaExternalApi({ systemPrompt, userMessage, settings, apiKey, temperature: apiTemp, signal: timeoutCtrl.signal });
-          engineUsed = `api:${settings.apiProvider || 'custom'}`;
+          enhancedRaw = await enhanceViaExternalApi({ systemPrompt, userMessage, settings: cfg, apiKey, temperature: apiTemp, signal: timeoutCtrl.signal });
+          engineUsed = `api:${cfg.apiProvider || 'custom'}`;
         } catch (err) {
           if (signal?.aborted) throw err;
           errors.push(`外部 API: ${err.message}`);
@@ -805,8 +984,8 @@ export async function enhancePrompt({
       }
       if (!enhancedRaw && canUseBuiltin) {
         try {
-          enhancedRaw = await enhanceViaAntigravityBuiltin({ systemPrompt, userMessage, builtinModel: settings.builtinModel || 'flash_lite', timeoutMs, signal: timeoutCtrl.signal, productRoots });
-          engineUsed = `builtin:${settings.builtinModel || 'flash_lite'}`;
+          enhancedRaw = await enhanceViaAntigravityBuiltin({ systemPrompt, userMessage, builtinModel: cfg.builtinModel || 'flash_lite', timeoutMs, signal: timeoutCtrl.signal, productRoots });
+          engineUsed = `builtin:${cfg.builtinModel || 'flash_lite'}`;
           if (errors.length) { fallbackNotice = `外部 API 不可用，已改用内置模型（${errors[0]}）`; fallbackCode = 'FALLBACK_TO_BUILTIN'; }
         } catch (err) {
           if (signal?.aborted) throw err;
@@ -814,7 +993,7 @@ export async function enhancePrompt({
         }
       }
       if (!enhancedRaw) {
-        enhancedRaw = enhanceViaLocalTemplate({ rawBody: body, style: effectiveStyle, customRules: settings.customRules, ctx });
+        enhancedRaw = enhanceViaLocalTemplate({ rawBody: body, style: effectiveStyle, customRules: cfg.customRules, ctx });
         engineUsed = 'local-fallback';
         if (errors.length) { fallbackNotice = `已自动切换离线工作区增强（${errors[0]}）`; fallbackCode = 'FALLBACK_TO_LOCAL'; }
       }
