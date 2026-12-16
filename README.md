@@ -10,7 +10,7 @@
 - 三种增强引擎：免 Key 的 Antigravity 内置模型（可实时切换模型）、自定义极速 API、0 延迟离线模板，失败自动降级
 - 零第三方依赖：后端仅用 Node.js 内置模块，前端为原生 HTML/CSS/JS
 
-**版本 1.8.0** · 变更记录见 [CHANGELOG](./CHANGELOG.md)
+**版本 1.8.1** · 变更记录见 [CHANGELOG](./CHANGELOG.md)
 
 已验证环境：Antigravity 2.38.0（Electron 44 / Chromium 152）/ Windows。
 
@@ -210,8 +210,8 @@ agy-prompt-enhancer/
 
 ```bash
 cd sidecars/prompt-enhancer
-node --test enhancer.test.mjs     # 30 个用例：设置/密钥脱敏、protobuf 解析、多仓 Git 与相关性匹配、
-                                  # 选区/双轨路由、CLI/Server E2E、属性测试与面板语法
+node --test enhancer.test.mjs     # 31 个用例：设置/密钥脱敏、protobuf 解析、多仓 Git 与相关性匹配、
+                                  # 选区/提问视角/双轨路由、CLI/Server E2E、属性测试与面板语法
 node --check *.mjs                # 语法检查
 ```
 

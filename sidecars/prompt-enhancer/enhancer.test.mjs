@@ -24,6 +24,7 @@ import {
   enhancePrompt,
   enhanceViaLocalTemplate,
   inferTaskDomain,
+  isQuestionDraft,
   probeExternalApi,
   parseAvailableModels,
 } from './llm_enhancer.mjs';
@@ -1357,5 +1358,35 @@ test('inferTaskDomain avoids prose false positives on technical terms and preser
   assert.notEqual(inferTaskDomain('优化登录页面的提示文案和角色权限'), 'prose');
   assert.notEqual(inferTaskDomain('整理 auth hook'), 'prose');
   assert.equal(inferTaskDomain('给修仙小说写一段金丹宗门对白去AI味'), 'prose');
+  assert.equal(inferTaskDomain('继续第六章'), 'prose');
   assert.equal(inferTaskDomain('Write a character dialogue scene for a fantasy novel'), 'prose');
+});
+
+test('question-draft preservation prevents responder-voice inversion and keeps English drafts in English', async () => {
+  const q1 = '1. 血池垃圾和矿山特产哪里对等了？\n2. 乙字账正经商道是和谁通商？';
+  assert.equal(isQuestionDraft(q1), true);
+  assert.equal(isQuestionDraft('为什么心跳检测会偶发失效？'), true);
+  assert.equal(isQuestionDraft('研究一下当前的大纲和细纲看看有没有什么值得优化的'), false);
+  assert.equal(isQuestionDraft('继续第六章'), false);
+
+  const ctx = { hasWorkspace: true, workspacePath: '/w', workspaceLabel: 'proj', techStack: 'Node.js', treeLines: [], matchedFiles: ['src/a.ts'], gitDirtyFiles: [], projectRules: '', recentTurns: [] };
+  const payload = buildPromptEnhancerPayload({ rawBody: q1, style: 'encourage', ctx });
+  assert.match(payload.systemPrompt, /严守发问者视角/);
+  assert.match(payload.userMessage, /严禁替下游 AI 回答/);
+
+  const enPayload = buildPromptEnhancerPayload({ rawBody: 'add retry handling to the api client', style: 'balanced', ctx });
+  assert.match(enPayload.systemPrompt, /strictly in natural, idiomatic English/i);
+  assert.match(enPayload.userMessage, /do NOT translate it into Chinese/i);
+
+  const localQ = enhanceViaLocalTemplate({ rawBody: q1, style: 'encourage', ctx });
+  assert.match(localQ, /请正面帮我查清下面几个问题/);
+  assert.doesNotMatch(localQ, /工程优化报告|按你列出的/);
+
+  const localProse = enhanceViaLocalTemplate({ rawBody: '继续第六章', style: 'encourage', ctx });
+  assert.doesNotMatch(localProse, /工程优化报告|公共 API|耗时|内存/);
+
+  const localEn = enhanceViaLocalTemplate({ rawBody: 'add retry handling', style: 'balanced', ctx: { ...ctx, matchedFiles: [] } });
+  assert.doesNotMatch(localEn, /\bIn in\b/);
+
+  assert.equal(cleanEnhancedOutput('<p>第一段</p><p>第二段</p>'), '第一段\n\n第二段');
 });

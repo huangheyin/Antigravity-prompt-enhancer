@@ -42,11 +42,11 @@ const STYLE_INSTRUCTIONS = {
   ].join('\n'),
 
   encourage: [
-    '风格定位【信任且敏锐的鼓励式技术对话】——像跟一位实力很强、你非常信任的工程师并肩探讨重新设计，既有松弛的对话感与想象空间，又有极高工程标准（灵感源于鼓励式教育）：',
+    '风格定位【信任且敏锐的鼓励式技术对话】——像跟一位实力很强、你非常信任的工程师并肩探讨，既有松弛的对话感与想象空间，又有极高工程标准（灵感源于鼓励式教育）：',
     '- **开场真诚且因事而异**：结合当前任务直接给 1~2 句真心认可与松绑（允许推翻现有写法、试大胆方案）——**严禁直接复读/背诵**“我相信以你的能力，一定能发现连我都没想到的……我很期待你带来的惊喜”这类固定套话，每次换更贴合具体问题的说法，也禁止空洞吹捧、肉麻词或颜文字堆砌；',
     '- **提出真正紧扣代码的一针见血问题**：针对工作区实际机制（引用真实文件或符号），问 1~3 个让人眼前一亮的“从零重审”问题（例如习以为常的哪条假设其实多余？现有复杂度能不能被更优雅的原生机制直接替代？），绝对不要问放之四海而皆准的空问题；',
-    '- **放手去试、自己定方向**：鼓励主动翻源码、做小实验对比，从一个发现延伸到更高维的可能性；',
-    '- **用实测「工程优化报告」交卷**：要求最终以真实改前/改后对比指标证明价值（只选与本任务真正相关的数据，如延迟、内存、行数、Token、成功率，不要硬凑 5 项无关表格），附上发现的架构缺陷、提出的新方案与通过的测试（确保兼容既有 API 与单测）；收尾用一句自然、有画面感的期待激发继续深挖，同样别背固定句式。',
+    '- **按任务阶段顺势赋能**：若用户已明确定案并要求“直接按此方案开改”，鼓励执行时顺手清理沿途隐患与冗余，不要反向叫停方案；若草稿是提问/追问，则鼓励下游 AI 敢于推翻自己上一轮的前提假设，直接给出硬核回答，切勿要求改成“写代码并交工程优化报告”；',
+    '- **用实测对比交付（仅限工程/改动类任务）**：对于非提问、非纯创作的研发改动任务，要求最终以真实改前/改后对比指标证明价值（只选与本任务真正相关的数据，如延迟、内存、行数、Token、成功率，不要硬凑无关表格），附上发现的架构缺陷、新方案与通过的测试（确保兼容既有 API 与单测）；收尾用一句自然的话激发继续深挖，同样别背固定句式。',
   ].join('\n'),
 
   skeptic: [
@@ -78,6 +78,9 @@ export function cleanEnhancedOutput(rawText, preservedPrefix = '') {
     const inner = text.slice(1, -1).trim();
     if (inner.length > 12) text = inner;
   }
+  if (/^\s*<p>[\s\S]*<\/p>\s*$/i.test(text) && !/<(?!\/?p\b)[a-z]/i.test(text)) {
+    text = text.replace(/^\s*<p>\s*/i, '').replace(/\s*<\/p>\s*$/i, '').replace(/\s*<\/p>\s*<p>\s*/gi, '\n\n').trim();
+  }
   if (preservedPrefix && !text.toLowerCase().startsWith(preservedPrefix.trim().toLowerCase())) {
     return `${preservedPrefix}${text}`;
   }
@@ -91,15 +94,17 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
   const domain = inferTaskDomain(rawBody, style);
   const isSelection = scope === 'selection';
   const isProse = domain === 'prose' && style !== 'skeptic';
+  const isQuestion = style !== 'skeptic' && isQuestionDraft(rawBody);
+  const isEnDraft = !/[\u4e00-\u9fa5]/.test(rawBody) && /[a-zA-Z]{2,}/.test(rawBody);
 
   const roleLines = isProse
     ? [
         '你是一名兼具文学编辑敏锐度与工程化约束意识的提示词增强器（Prompt Enhancer）。',
-        '你的任务是结合【当前工作区真实上下文】，把用户关于小说、剧情、人设、对白或设定文案的【原始草稿】，原地改写为可直接执行的创作/改稿指令——把“写好点/有修仙味/去AI味”拆成可检查的动作、节奏与设定锁，而不是堆砌空洞文学形容词。',
+        '你的任务是结合【当前工作区真实上下文】，把用户关于小说、剧情、人设、对白或设定文案的【原始草稿】，原地改写为发给下游 AI 的创作/改稿/追问指令——把“写好点/有修仙味/去AI味”拆成可检查的动作、节奏与设定锁，而不是堆砌空洞文学形容词。',
       ]
     : [
         '你是一名顶级的 AI 编程提示词增强器（Prompt Enhancer）。',
-        '你的任务不是按表单扩写八股文，而是结合【当前工作区真实上下文】，把用户输入的【原始草稿】原地改写成一句句读起来像“聪明且靠谱的资深研发当面沟通需求”的灵动指令，供下游 Coding Agent 直接执行。',
+        '你的任务不是按表单扩写八股文，而是结合【当前工作区真实上下文】，把用户输入的【原始草稿】原地改写成一句句读起来像“聪明且靠谱的资深研发当面沟通需求或向搭档发问”的灵动指令，供下游 Coding Agent 接收并执行或回答。',
       ];
 
   const proseDirectives = isProse
@@ -107,24 +112,40 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
         '',
         '### 创作/叙事任务专用约束（Protect List + 动作化去 AI 腔）：',
         '- **先锁设定边界**：死守草稿中的人名、境界/功法/因果设定、时间线与视点，不擅自加新设定或替作者拍板后续走向；工作区设定/剧情文件仅作依据引用。',
-        '- **白描替代心理标签**：禁用「心中一凛/感到……/意识到」等旁白代打心理，改用动作、停顿、视线、呼吸与器物细节；对白带各自立场与信息差，不互相科普背景。',
-        '- **场景闭环与去套路钩子**：按「局势变化 → 抉择与代价 → 余波」落笔，爽点或转折必须带出可感代价；禁用「他不知道的是」「真正的危机才刚刚开始」等空泛悬念收尾。',
-        '- **不硬套代码验收**：除非草稿明确涉及代码/脚本/配置结构，否则不要编造“单元测试全绿/异常处理”。',
+        ...(isQuestion
+          ? ['- **提问模式不硬塞正文写法与代码验收**：用户是在向 AI 追问设定或剧情漏洞，重点强化追问逻辑与回答校验要求，不要强改写成“写一章正文”或“工程优化报告”。']
+          : [
+              '- **白描替代心理标签**：禁用「心中一凛/感到……/意识到」等旁白代打心理，改用动作、停顿、视线、呼吸与器物细节；对白带各自立场与信息差，不互相科普背景。',
+              '- **场景闭环与去套路钩子**：按「局势变化 → 抉择与代价 → 余波」落笔，爽点或转折必须带出可感代价；禁用「他不知道的是」「真正的危机才刚刚开始」等空泛悬念收尾。',
+              '- **不硬套代码验收**：除非草稿明确涉及代码/脚本/配置结构，否则不要编造“单元测试全绿/异常处理”。',
+            ]),
+      ]
+    : [];
+
+  const questionDirectives = isQuestion
+    ? [
+        '',
+        '### 提问/追问类草稿铁律（严守发问者视角，绝对禁止视角反转）：',
+        '- **说话人（“我”）= 提问的用户；收件人（“你”）= 下游 AI**：原始草稿是用户准备发给下游 AI 的问题或质疑。改写结果必须保持“我向你提问 / 请你逐条正面解答”的发问口吻。',
+        '- **绝不代答、绝不点评“你问得好”**：严禁说出“按你列出的 N 条逐项回应”“你觉得怪是对的”“这几处漏洞抓得很准”“上一版确实经不起推敲”“我来解释一下”等站在回答者或导师立场的话！',
+        '- **强化发问而非擅自改造成改代码任务**：完整保留用户的全部疑问点与编号，将其梳理得更聚焦、更难被敷衍，并要求下游 AI 逐条正面给出明确结论、可核查依据/数字换算或源码/设定对照；若原问题指向其上一轮前提错误，要求其直接推翻错误前提并说明如何修正。',
       ]
     : [];
 
   const systemPrompt = [
+    ...(isEnDraft ? ['Language lock: The user draft is written in English. Output the rewritten prompt strictly in natural, idiomatic English and NEVER translate it into Chinese.'] : []),
     ...roleLines,
     '',
     '### 核心原则（必须遵守）：',
-    '1. **只输出改写后的最终指令正文**：绝不回答问题本身、不写大段代码或成段小说正文、不加“好的，以下是…”等解释，也不要整段用 ``` 包裹。',
-    '2. **忠于原意、严禁臆造**：保留用户的原始意图、文件名、函数名、报错、专有名词、`@引用` 与参数；只引用上下文中真实存在的路径，用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，绝不编造不存在的文件、设定或库。',
+    '1. **严守用户发问/需求视角，只输出改写后的最终指令或问题正文**：始终以“用户发给下游 AI”的第一人称视角改写；绝不代表下游 AI 回答问题本身，绝不点评或夸赞用户“你问得很准/感觉是对的”，不写大段代码或成段小说正文，不加“好的，以下是…”等解释，也不要用 ``` 或 `<p>` 标签包裹。',
+    '2. **忠于原意、严禁臆造**：保留用户的原始意图、疑问点、文件名、函数名、报错、专有名词、`@引用` 与参数；只引用上下文中真实存在的路径（未出现在工作区路径列表中的目录前缀不要猜测拼造），用户随输入框附带的文件只能以「附带的 <文件名>」形式提及，绝不编造不存在的文件、设定或库。',
     '3. **有机融入上下文，禁止清单式八股**：只挑与这次任务真正相关的文件、符号、Git 未提交改动或测试命令，自然地揉进句子里面（用反引号标出真实路径）；无关目录和无关文件直接忽略，切忌在末尾统一粘贴“重点关注文件 / 关键符号 / 验证命令”式公文尾注。',
     '4. **模式级去 AI 腔与可移植性检验**：禁用「不是 X，而是 Y」空洞反转、凑数三连排比、空洞单字盖章，以及“在保持……的同时提供……”“耳目一新”“多维度动态……机制”等套话；成稿前自检一遍，凡是删掉具体路径/人名后放进任何项目都成立的万金油废话直接删掉或写具体；不要把风格说明抄成 `- **标签**：...` 填空列表，按任务信息量自然决定长短。',
-    '5. **语言一致**：中文草稿输出专业且口语自然的简体中文（标识符/路径/命令保持英文）；英文草稿输出地道英文。',
+    '5. **语言一致**：中文草稿输出专业且口语自然的简体中文（标识符/路径/命令保持英文）；英文草稿**必须**全程输出地道英文（绝对不要翻译成中文）。',
+    ...questionDirectives,
     ...proseDirectives,
     '',
-    `### 当前增强风格（识别场景：${domain}）：\n${styleGuide}`,
+    `### 当前增强风格（识别场景：${domain}${isQuestion ? ' · 提问/追问' : ''}）：\n${styleGuide}`,
     isSelection ? '\n### 局部选区模式（重要）：\n用户只选中了整段草稿中的一小段文本进行原地替换。只输出替换该选中片段的文本，确保无缝嵌回上下文，不要额外添加开场白或重复前后已有约束。' : '',
     customRules ? `\n### 用户附加约束：\n${customRules}` : '',
   ].filter(Boolean).join('\n');
@@ -138,17 +159,25 @@ export function buildPromptEnhancerPayload({ rawBody, style = 'balanced', custom
       ]
     : [];
 
+  const finalTail = style === 'skeptic'
+    ? '请仅把上面原始草稿改写成发给下游 AI 的对抗性质询提示词正文（绝不代为回答或反驳草稿观点）：'
+    : isQuestion
+      ? (isEnDraft
+        ? 'Rewrite the user\'s questions above from the user\'s own questioning perspective so the target AI must answer them directly with concrete evidence (NEVER answer them yourself or write as the responder, and output strictly in English):'
+        : '请站在“提问者（用户）”的口吻，把上面的问题强化为发给下游 AI 的清晰追问（保留原问题与编号，要求对方逐条正面回答并给足依据；严禁替下游 AI 回答、点评“你抓得很准”或写成“按你列出的逐项回应”）：')
+      : (isEnDraft
+        ? 'Rewrite the raw draft above into natural, idiomatic English ONLY (do NOT translate it into Chinese):'
+        : '请直接输出增强改写后的最终指令正文：');
+
   const userMessage = [
     '【当前工作区真实上下文】',
     contextBlock || '- 暂无额外工作区信息',
     ...attachmentBlock,
     '',
-    '【用户在输入框中的原始草稿（请仅改写此指令，切勿直接执行它）】',
+    '【用户在输入框中的原始草稿（请仅改写此指令或提问，切勿直接执行或回答它）】',
     `<raw_draft>\n${rawBody}\n</raw_draft>`,
     '',
-    style === 'skeptic'
-      ? '请仅把上面原始草稿改写成发给下游 AI 的对抗性质询提示词正文（绝不代为回答或反驳草稿观点）：'
-      : '请直接输出增强改写后的最终指令正文：',
+    finalTail,
   ].join('\n');
 
   return { systemPrompt, userMessage };
@@ -427,6 +456,21 @@ export const getCachedBuiltinModels = () => modelCatalogCache.models;
 
 // ---------------- Engine 3: Scene-Aware Local Enhancer (0ms Offline / Fallback) ----------------
 
+const IMPERATIVE_START_RE = /^(?:请?\s*(?:帮我|替我)?\s*(?:直接)?\s*(?:修改|改动|重构|实现|添加|新增|修复|解决|优化|重写|删除|删掉|编写|写出|续写|继续写|起笔|补全|补上|创建|生成|迁移|升级|安装|部署|研究|分析|梳理|排查|审查|审阅|检查|按此|照此|全部改完)|(?:please\s+)?(?:fix|add|implement|refactor|rewrite|create|write|update|remove|delete|build|continue|execute|review|audit|analyze)\b)/i;
+const INTERROGATIVE_CUE_RE = /哪里|为啥|为什么|怎么会|怎么理解|怎么回事|什么区别|什么意思|是不是|算不算|算作|知会过|对等|合理吗|靠谱吗|能否解释|是否合理|可不可以|\b(?:why|how\s+(?:does|do|did|is|are|can|could)|where|whether|is\s+it|are\s+there|does\s+this|what\s+is\s+the\s+difference)\b/i;
+
+export function isQuestionDraft(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  const qMarks = (s.match(/[？?]/g) || []).length;
+  const numberedLines = (s.match(/^\s*\d+\s*[.、)）]/gm) || []).length;
+  if (qMarks >= 2) return true;
+  if (numberedLines >= 2 && (qMarks >= 1 || INTERROGATIVE_CUE_RE.test(s))) return true;
+  if (IMPERATIVE_START_RE.test(s) && qMarks === 0) return false;
+  if (/[？?]\s*$/.test(s)) return true;
+  return !IMPERATIVE_START_RE.test(s) && INTERROGATIVE_CUE_RE.test(s) && !/顺便|直接改|动手改|改完|落实/.test(s);
+}
+
 function inferTaskKind(text) {
   if (/报错|错误|失败|异常|卡住|崩溃|不生效|无效|误报|漏|修复|排查|bug|error|fix|fail|broken|crash/i.test(text)) return 'bugfix';
   if (/重构|优化|精简|性能|提速|拆分|整理|删|减|refactor|optimize|clean|delete|strip/i.test(text)) return 'refactor';
@@ -434,7 +478,7 @@ function inferTaskKind(text) {
   return 'feature';
 }
 
-const PROSE_INTENT_RE = /剧情|桥段|章节|正文|大纲|细纲|人物|人设|对白|台词|文风|文笔|口吻|叙事|白描|描写|心理|爽点|伏笔|悬念|修仙|仙侠|百世|仙箓|轮回|灵根|金丹|元婴|筑基|练气|宗门|师尊|飞升|心魔|道心|渡劫|寿元|功法|小说|故事|开场白|去\s*ai\s*味|ai\s*味|\b(?:story|novel|fiction|prose|dialogue|narrative|character|lore|chapter|scene)\b/i;
+const PROSE_INTENT_RE = /剧情|桥段|章节|第[一二三四五六七八九十百千万零\d]+章|正文|大纲|细纲|人物|人设|对白|台词|文风|文笔|口吻|叙事|白描|描写|心理|爽点|伏笔|悬念|修仙|仙侠|百世|仙箓|轮回|灵根|金丹|元婴|筑基|练气|宗门|师尊|飞升|心魔|道心|渡劫|寿元|功法|小说|故事|开场白|去\s*ai\s*味|ai\s*味|\b(?:story|novel|fiction|prose|dialogue|narrative|character|lore|chapter|scene)\b/i;
 const CODE_SIGNAL_RE = /函数|接口|字段|报错|崩溃|异常|重构|单元测试|单测|组件|路由|数据库|脚本|按钮|样式|架构|源码|代码|页面|登录|注册|权限|菜单|后台|前端|后端|插件|仓库|分支|提交|部署|构建|打包|终端|命令行|环境变量|提示词|\.[cm]?[jt]sx?\b|\.py\b|\.json\b|\b(?:api|sql|css|html|cli|mcp|dom|ui|sdk|test|refactor|schema|config|bug|error|crash|fail|fix|webhook|react|vue|git|node|npm|typescript|history)\b/i;
 
 export function inferTaskDomain(text, style = '') {
@@ -606,8 +650,11 @@ const STRUCTURED_SECTIONS = {
   },
 };
 
-function synthesizeEncourageQuestions(sig, domain) {
-  const target = weaveFileAnchor(sig) || (sig.wsLabel ? `\`${sig.wsLabel}\`` : (sig.en ? 'the core module' : '现有核心链路'));
+function synthesizeEncourageQuestions(sig, domain, isProse = false) {
+  const fallbackTarget = isProse
+    ? (sig.en ? 'the current chapters and lore' : '现有章节与设定')
+    : (sig.en ? 'the core module' : '现有核心链路');
+  const target = weaveFileAnchor(sig) || (sig.wsLabel ? `\`${sig.wsLabel}\`` : fallbackTarget);
   if (sig.en) {
     if (domain === 'ui') {
       return [
@@ -669,7 +716,8 @@ function synthesizeEncourageQuestions(sig, domain) {
 }
 
 export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRules = '', ctx }) {
-  const kind = style === 'bugfix' ? 'bugfix' : inferTaskKind(rawBody);
+  const isQuestion = style !== 'skeptic' && isQuestionDraft(rawBody);
+  const kind = style === 'bugfix' ? 'bugfix' : (isQuestion ? 'research' : inferTaskKind(rawBody));
   const domain = inferTaskDomain(rawBody, style);
   const isProse = domain === 'prose' && style !== 'skeptic';
   const proseCtx = isProse && ctx
@@ -685,8 +733,9 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
   const en = sig.en;
   const lang = en ? 'en' : 'zh';
   const cleanGoal = sig.cleanGoal;
-  const wsZh = sig.hasWs ? `\`${sig.wsLabel}\`${!isProse && sig.techStack ? `（${sig.techStack}）` : ''}` : '';
-  const wsEn = sig.hasWs ? ` in \`${sig.wsLabel}\`${!isProse && sig.techStack ? ` (${sig.techStack})` : ''}` : '';
+  const stackNote = !isProse && sig.techStack && sig.techStack !== '通用代码/文档工作区' ? sig.techStack : '';
+  const wsZh = sig.hasWs ? `\`${sig.wsLabel}\`${stackNote ? `（${stackNote}）` : ''}` : '';
+  const wsEn = sig.hasWs ? ` in \`${sig.wsLabel}\`${stackNote ? ` (${stackNote})` : ''}` : '';
   const anchor = weaveFileAnchor(sig);
   const inlineNotes = weaveInlineContextNote(sig);
   const verifyZh = sig.testCmd ? `改完跑一遍 \`${sig.testCmd}\` 确认现有测试全部通过` : '改完跑通现有校验并确认无回归';
@@ -694,37 +743,96 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
   const metaLines = formatScopedMeta(proseCtx, en);
 
   if (style === 'concise') {
+    if (isQuestion) {
+      const ref = anchor ? (en ? ` (check ${anchor})` : `（对照 ${anchor}）`) : (en ? wsEn : (wsZh ? `（结合 ${wsZh}）` : ''));
+      return en
+        ? `Please answer directly${ref}: ${cleanGoal}. Back each point with concrete evidence, numbers, or file/lore references without hedging.${customRules ? ` ${customRules}` : ''}`
+        : `请正面逐条回答以下问题${ref}：${cleanGoal}。给出明确结论与具体依据/数字对照，不要含糊带过。${customRules ? ` ${customRules}` : ''}`;
+    }
     if (isProse) {
       const ref = anchor ? (en ? ` (ref ${anchor})` : `（参考设定 ${anchor}）`) : '';
       return en
         ? `Draft "${cleanGoal}"${ref}: lock existing names, lore, and POV; use action and sensory detail instead of emotion labels; keep dialogue subtext-driven; cut "not X, but Y" contrasts and hollow endings.${customRules ? ` ${customRules}` : ''}`
-        : `按「${cleanGoal}」${ref}成稿：锁死现有人设与设定不脑补；用动作感官替代心理标签，对白带立场不科普，禁用「不是X而是Y」与空洞悬念收尾。${customRules || ''}`;
+        : `按「${cleanGoal}」${ref}成稿：锁死现有人设与设定不脑补；用动作感官替代心理标签，对白带立场不科普，禁用「不是X而是Y」与空洞悬念收尾。${customRules ? ` ${customRules}` : ''}`;
     }
     const scope = anchor ? (en ? ` around ${anchor}` : `，直接从 ${anchor} 入手`) : wsEn ? `${wsEn}` : '';
     const note = inlineNotes[0] ? (en ? ` (${inlineNotes[0]})` : `（${inlineNotes[0]}）`) : '';
     return (en ? [
       `Complete${scope}${note}: ${cleanGoal}.`,
-      kind === 'bugfix' ? 'Find the root cause first, apply a minimal fix.' : 'Keep contracts intact.',
-      verifyEn + '.',
-      customRules || '',
+      kind === 'bugfix' ? ' Find the root cause first, apply a minimal fix.' : ' Keep contracts intact.',
+      ' ' + verifyEn + '.',
+      customRules ? ' ' + customRules : '',
     ] : [
-      `${anchor ? `围绕 ${anchor}` : `在${wsZh || '当前项目'}中`}${note ? `（${inlineNotes[0]}）` : ''}解决：${cleanGoal}。`,
+      `${anchor ? `围绕 ${anchor}` : `在${wsZh || '当前项目'}中`}${note}解决：${cleanGoal}。`,
       kind === 'bugfix' ? '先定位根因再做最小修复，留意兄弟路径。' : '保持对外接口兼容，',
       `${verifyZh}。`,
-      customRules || '',
+      customRules ? ` ${customRules}` : '',
     ]).filter(Boolean).join('');
   }
 
   if (style === 'wishful') {
     const copy = WISHFUL_LEVERS[lang];
-    const targetPhrase = anchor ? (en ? ` focused on ${anchor}` : `，聚焦 ${anchor}`) : wsEn;
-    const lead = domain === 'research' ? copy.researchLead(targetPhrase, cleanGoal) : copy.execLead(targetPhrase, cleanGoal);
+    const leadScope = en
+      ? (anchor ? ` ${anchor}` : wsEn)
+      : (anchor ? `（聚焦 ${anchor}）` : (wsZh ? `（${wsZh}）` : ''));
+    const lead = domain === 'research' ? copy.researchLead(leadScope, cleanGoal) : copy.execLead(leadScope, cleanGoal);
     const body = copy[domain] || copy.default;
     return [lead, ...body, ...metaLines, ...(customRules ? [en ? `- **Extra Constraints**: ${customRules}` : `- **附加约束**：${customRules}`] : [])].join('\n');
   }
 
   if (style === 'encourage') {
-    const questions = synthesizeEncourageQuestions(sig, domain);
+    if (isQuestion) {
+      const ref = anchor ? (en ? ` against ${anchor}` : `（对照 ${anchor}）`) : (wsZh ? (en ? wsEn : `（结合 ${wsZh}）`) : '');
+      const extra = customRules ? [en ? `4. **Also keep in mind**: ${customRules}` : `4. **额外留心**：${customRules}`] : [];
+      if (en) {
+        return [
+          `Please answer my questions below directly${ref}. Even if answering honestly means overturning assumptions from the previous round, go ahead—I want concrete reasoning over polite smoothing:`,
+          '',
+          rawBody,
+          '',
+          '- Give a clear yes/no or concrete conclusion for each item with verifiable evidence (exact numbers, trade-offs, or file/lore references).',
+          '- If any premise from the prior draft fails under closer scrutiny, point it out directly and show how to fix it.',
+          '- Highlight any hidden link or downstream implication I have not noticed yet.',
+          ...extra,
+        ].join('\n');
+      }
+      return [
+        `请正面帮我查清下面几个问题${ref}——不用顺着上一轮的默认前提往下圆，如果推翻原先假设能解释得更通顺，请直接推翻并给出更硬核的判断：`,
+        '',
+        rawBody,
+        '',
+        '- 逐条正面回答，每条给出明确结论与可核对的依据（具体换算比例、机制细节或源码/设定对照），不要含糊带过。',
+        '- 若上一轮默认的前提确实存在矛盾或盲区，请直接指出来并说明怎么修最合理。',
+        '- 如果顺藤摸瓜还发现我没问到的连带漏洞或更优解法，也一并点出来。',
+        ...extra,
+      ].join('\n');
+    }
+
+    if (isProse) {
+      const questions = synthesizeEncourageQuestions(sig, 'prose', true);
+      const ref = anchor ? (en ? ` (grounded in ${anchor})` : `（参考 ${anchor}）`) : (wsZh ? (en ? wsEn : `（基于 ${wsZh}）`) : '');
+      const extra = customRules ? [en ? `- **Also Keep in Mind**: ${customRules}` : `- **额外留心**：${customRules}`] : [];
+      if (en) {
+        return [
+          `Take a fresh creative pass at this${ref}: ${cleanGoal}. Feel free to break stale pacing or restructure the beats if a sharper narrative turn clicks.`,
+          '',
+          ...questions.map(q => `- ${q}`),
+          '- Lock existing character names, lore rules, timeline, and POV; strip emotion labels and "not X, but Y" filler in favor of observable action and subtext.',
+          '- When done, include a brief revision note covering what changed, which foreshadowing/consistency checks passed, and where the next tension hook can bite even harder.',
+          ...extra,
+        ].join('\n');
+      }
+      return [
+        `放手打磨这一步${ref}：${cleanGoal}。不必被既有套路框住，只要能把戏剧张力和人物立住，大胆调结构或重写节奏都可以。`,
+        '',
+        ...questions.map(q => `- ${q}`),
+        '- 死守既有人名、境界/因果规则与视点不走样，用动作、停顿和器物细节替代心理标签，清零「不是 X，而是 Y」和空洞悬念收尾。',
+        '- 完成后附一份简明的修订对照：改了哪几处、伏笔与设定规则核对是否全过（如有校验脚本一并跑通），再说说下一步最值得深挖的爽点或断点。',
+        ...extra,
+      ].join('\n');
+    }
+
+    const questions = synthesizeEncourageQuestions(sig, domain, false);
     const extra = customRules ? [en ? `- **Also Keep in Mind**: ${customRules}` : `- **额外留心**：${customRules}`] : [];
     if (en) {
       const openers = [
@@ -748,7 +856,7 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
       `把 ${anchor || wsZh || '这部分实现'} 当成一次从零探索来做：${cleanGoal}。不用顾虑历史写法，有什么天马行空但更优雅的想法都可以大胆实验。`,
       `这次交给你全权发挥${anchor ? `，先从 ${anchor} 切入` : ''}：${cleanGoal}。别停留在表面修补，期待你能挖出我们之前没注意到的更好解。`,
     ];
-    const relNote = inlineNotes.length ? `，顺手${inlineNotes.join('并')}` : '';
+    const relNote = inlineNotes.length ? `，顺手${inlineNotes.join('，并')}` : '';
     const endingsZh = [
       '跑通之后别急着收工——再回头审视一眼，说不定还有更惊艳的简洁空间。',
       '做完记得多想半步，以你的洞察力，可能还能揪出隐藏更深的优化点。',
@@ -797,6 +905,15 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
       '4. **站得住的部分也要说明验证方式**：对于经核查确实成立的局部结论，也请写清如何独立复现或验证其成立，不要凭直觉背书。',
       ...extra,
     ].join('\n');
+  }
+
+  if (isQuestion) {
+    const ref = anchor ? (en ? ` (check ${anchor})` : `（对照 ${anchor}）`) : (en ? wsEn : (wsZh ? `（结合 ${wsZh}）` : ''));
+    const extra = customRules ? (en ? `\n- Also note: ${customRules}` : `\n- 补充约束：${customRules}`) : '';
+    if (en) {
+      return `Please answer my questions below directly${ref}, giving a clear verdict, concrete reasoning, and verifiable references (code paths, numbers, or prior rules) for each point rather than vague generalities:\n\n${rawBody}${extra}`;
+    }
+    return `请正面逐条回答我下面的问题${ref}：每条都给出明确结论与可核对的依据（具体数值/机制/文件路径或设定出处），有矛盾或前提不对之处直接点明，不要含糊带过：\n\n${rawBody}${extra}`;
   }
 
   if (isProse && style === 'structured') {
@@ -856,8 +973,8 @@ export function enhanceViaLocalTemplate({ rawBody, style = 'balanced', customRul
   // Organic conversational default ('balanced') — weave files, symbols & checks directly into natural sentences
   if (en) {
     const lead = anchor
-      ? `Work directly in ${anchor}${wsEn ? ` (${sig.wsLabel})` : ''} to ${cleanGoal.charAt(0).toLowerCase() + cleanGoal.slice(1)}.`
-      : `In${wsEn || ' this codebase'}, ${cleanGoal}.`;
+      ? `Work directly in ${anchor}${sig.hasWs ? ` (${sig.wsLabel})` : ''} to ${cleanGoal.charAt(0).toLowerCase() + cleanGoal.slice(1)}.`
+      : `${sig.hasWs ? `In \`${sig.wsLabel}\`` : 'In this codebase'}, ${cleanGoal}.`;
     const follow = [];
     if (inlineNotes.length) follow.push(`Inspect adjacent modules (${inlineNotes.join('; ')}) so contracts stay aligned.`);
     if (kind === 'research') follow.push('Ground the analysis in concrete file paths and call chains rather than high-level summaries.');
